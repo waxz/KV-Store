@@ -3,8 +3,8 @@ import {
     decryptData,
     arrayBufferToBase64,
     base64ToUint8Array,
-    encryptBinary,
-    decryptBinary,
+    encryptBytes,
+    decryptStored,
     utf8ToBase64,
     base64ToUtf8,
     sanitizeFilename,
@@ -18,14 +18,13 @@ import {
     forwardRequest,
     addCORSHeaders,
     bufferToText,
-    decryptAndDecode,
     timingSafeEqual
 } from './helpers.js';
 
 import { checkRateAndBan, recordAuthResult } from './security.js';
 // Define your parameters globally or pull them from an external configuration file
 const securityOptions = {
-  rateLimit: 10,          // Stricter rate limit
+  rateLimit: 120,         // Requests per minute; the UI uses several per action
   maxAuthFails: 3,        // Lower tolerance for bad login attempts
   banDuration: 60000     // Shorter ban duration (1 minutes in ms)
 };
@@ -94,16 +93,16 @@ export async function handleRequest(request, env) {
         const expectedHeader = `Bearer ${APIKEY}`;
 
         if (authHeader && !timingSafeEqual(authHeader, expectedHeader)) {
-            recordAuthResult(request, false);
+            recordAuthResult(request, false, securityOptions);
             return jsonError("Authorization Failed: Invalid Authorization header", 401);
         } else if (keyFromQuery && !timingSafeEqual(keyFromQuery, APIKEY)) {
-            recordAuthResult(request, false);
+            recordAuthResult(request, false, securityOptions);
             return jsonError("Authorization Failed: Invalid key", 401);
         } else if (!authHeader && !keyFromQuery) {
-            recordAuthResult(request, false);
+            recordAuthResult(request, false, securityOptions);
             return jsonError("Authorization Failed: Missing Authorization or key", 401);
         }
-        recordAuthResult(request, true);
+        recordAuthResult(request, true, securityOptions);
 
 
 
@@ -129,9 +128,15 @@ export async function handleRequest(request, env) {
 
     } catch (err) {
         console.error('[ERROR]', err.message, err.stack);
-        return jsonError(err.message || String(err), 500);
+        return jsonError("Internal Server Error", 500);
     }
 }
+
+// Cloudflare KV limits.
+const MAX_VALUE_BYTES = 25 * 1024 * 1024;
+const MAX_METADATA_BYTES = 1024;
+const metadataTooLarge = (meta) =>
+    new TextEncoder().encode(JSON.stringify(meta)).length > MAX_METADATA_BYTES;
 
 // Share tokens are encrypted with a server secret, so only this Worker can
 // create them. The share code is checked separately against the metadata.
@@ -204,6 +209,7 @@ async function handleTokenDownload(request, env) {
         const link = decodeURIComponent(path_list[1]);
         shareLink = decodeURIComponent(await decryptData(link, shareTokenKey(env)));
     } catch (e) {
+        recordAuthResult(request, false, securityOptions);
         return jsonError("Invalid share link", 404);
     }
 
@@ -221,6 +227,7 @@ async function handleTokenDownload(request, env) {
             return jsonError("Share is Disabled", 404);
         }
         if (!timingSafeEqual(shareCode, newMeta.code)) {
+            recordAuthResult(request, false, securityOptions);
             return jsonError("shareCode is Wrong", 404);
         }
 
@@ -285,9 +292,16 @@ async function handleForward(pathname, forwardPathname, request, env, { crypt, q
 }
 
 async function handleList(searchParams, env) {
-    const list = await env.JSONBIN.list();
+    const keys = [];
+    let cursor;
+    do {
+        const page = await env.JSONBIN.list({ cursor });
+        keys.push(...page.keys);
+        cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+
     const items = [];
-    for (const key of list.keys) {
+    for (const key of keys) {
         const meta = key.metadata || {};
         items.push({
             name: key.name,
@@ -332,13 +346,14 @@ async function handleGet(pathname, env, { sParam, q, crypt, encbase64, redirect,
         try {
             if (meta.crypt) {
                 if (!crypt) return jsonError(`${pathname} is encrypted`, 403);
-                text = await decryptAndDecode(text, crypt);
+                text = bufferToText(await decryptStored(result.value, crypt));
             }
         } catch (error) {
             return jsonError(`Decryption failed`, 401);
         }
 
-        const json = JSON.parse(text);
+        let json;
+        try { json = JSON.parse(text); } catch (e) { return jsonError(`${pathname} is not valid JSON`, 400); }
 
         if (wantShare) {
             return createDownloadToken(pathname, "application/json", searchParams, env, crypt);
@@ -380,9 +395,7 @@ async function handleGet(pathname, env, { sParam, q, crypt, encbase64, redirect,
     try {
         if (meta.crypt) {
             if (!crypt) return jsonError(`${pathname} is encrypted`, 403);
-            const ciphertext = new TextDecoder().decode(value);
-            const decryptedBase64 = await decryptData(ciphertext, crypt);
-            value = base64ToUint8Array(decryptedBase64).buffer;
+            value = await decryptStored(value, crypt);
         }
     } catch (error) {
         return jsonError(`Decryption failed`, 401);
@@ -474,6 +487,7 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
 
         const meta = result.metadata || {};
         meta.note = body;
+        if (metadataTooLarge(meta)) return jsonError("Note is too long", 413);
 
         await env.JSONBIN.put(pathname, result.value, { metadata: meta });
         return jsonOK({ ok: true, message: "Metadata updated" });
@@ -489,16 +503,16 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
         let existing = {};
         let existing_meta = {};
 
-        const result = await env.JSONBIN.getWithMetadata(pathname);
+        const result = await env.JSONBIN.getWithMetadata(pathname, "arrayBuffer");
 
         // A field update (?q=) merges into the stored object, so refuse it
         // unless that object can be read. A full replace needs no old value.
         if (q && result?.value) {
             const meta = result.metadata || {};
-            let val = result.value;
+            let val = bufferToText(result.value);
             if (meta.crypt) {
                 if (!crypt) return jsonError(`${pathname} is encrypted`, 403);
-                try { val = await decryptAndDecode(val, crypt); } catch (e) { return jsonError("Decryption failed", 401); }
+                try { val = bufferToText(await decryptStored(result.value, crypt)); } catch (e) { return jsonError("Decryption failed", 401); }
             }
             try { existing = JSON.parse(val); } catch (e) { existing = null; }
             if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
@@ -544,9 +558,9 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
         const buffer = await request.arrayBuffer();
         let toStore = buffer;
 
-        if (crypt) {
-            const encrypted = await encryptBinary(buffer, crypt);
-            toStore = new TextEncoder().encode(encrypted).buffer;
+        if (crypt) toStore = await encryptBytes(buffer, crypt);
+        if (toStore.byteLength > MAX_VALUE_BYTES) {
+            return jsonError("File is too large (25 MiB limit)", 413);
         }
         let metaToStore = existing_meta;
         metaToStore.filename = filename;
@@ -588,6 +602,9 @@ async function createDownloadToken(pathname, filetype, searchParams, env, crypt,
     newMeta.shareActivateStamp = Date.now();
     newMeta.expiresSec = expiresSec;
     newMeta.shareLink = shareLink;
+    if (metadataTooLarge(newMeta)) {
+        return jsonError("No room for share data: shorten the note or filename", 413);
+    }
 
 
     await env.JSONBIN.put(pathname, result.value, { metadata: newMeta });

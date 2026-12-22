@@ -53,7 +53,7 @@ export default {
       // it can leak internal file paths and implementation details.
       return new Response(JSON.stringify({
         success: false,
-        error: e.message || 'Internal Server Error'
+        error: 'Internal Server Error'
       }), {
         status: 500,
         headers: {
