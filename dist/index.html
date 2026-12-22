@@ -719,9 +719,14 @@
         const utils = {
             escapeHtml(str) {
                 if (!str) return '';
-                const div = document.createElement('div');
-                div.textContent = str;
-                return div.innerHTML;
+                // Quotes too: the result is also used inside HTML attributes.
+                return String(str).replace(/[&<>"']/g, (c) =>
+                    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            },
+
+            // For a value placed inside a quoted JS string in an inline handler.
+            encodeArg(str) {
+                return encodeURIComponent(str).replace(/'/g, '%27');
             },
 
             // Markdown can contain raw HTML/script; marked doesn't sanitize
@@ -990,7 +995,7 @@
                         const expiryLabel = utils.formatExpiry(item.expiresSec, item.shareActivateStamp);
                         shareRow = `
                             <div class="item-share-row">
-                                <span class="share-link-text" title="${utils.escapeHtml(fullShareUrl)}" onclick="event.stopPropagation(); app.copyText('${utils.escapeHtml(fullShareUrl)}')">
+                                <span class="share-link-text" title="${utils.escapeHtml(fullShareUrl)}" data-url="${utils.escapeHtml(fullShareUrl)}" onclick="event.stopPropagation(); app.copyText(this.dataset.url)">
                                     🔗 ${utils.escapeHtml(fullShareUrl.length > 40 ? fullShareUrl.slice(0, 37) + '...' : fullShareUrl)}
                                 </span>
                                 ${hasCode ? '<span class="share-code-text" title="Share code">🔑 ' + utils.escapeHtml(item.code) + '</span>' : ''}
@@ -1005,14 +1010,14 @@
                             <div class="item-header">
                                 <span class="item-name ${isStarred ? 'starred' : ''}" title="${escapedName}">${isStarred ? '★ ' : ''}${escapedName}</span>
                                 <span style="display: flex; gap: 4px; align-items: center;">
-                                    <span class="star-btn ${isStarred ? 'starred' : ''}" onclick="event.stopPropagation(); app.toggleStarEncoded('${encodeURIComponent(item.name)}')">${isStarred ? '★' : '☆'}</span>
+                                    <span class="star-btn ${isStarred ? 'starred' : ''}" onclick="event.stopPropagation(); app.toggleStarEncoded('${utils.encodeArg(item.name)}')">${isStarred ? '★' : '☆'}</span>
                                     ${hasShare ? '<span class="badge badge-shared">🔗</span>' : ''}
                                     ${item.enc ? '<span class="badge badge-lock">🔒</span>' : ''}
                                 </span>
                             </div>
                             <div class="item-meta">
                                 <span class="badge badge-${badgeType}">${badgeType.toUpperCase()}</span>
-                                <span title="${escapedFilename}">${escapedFilename.length > 15 ? escapedFilename.slice(0,12) + '...' : escapedFilename}</span>
+                                <span title="${escapedFilename}">${item.filename.length > 15 ? utils.escapeHtml(item.filename.slice(0, 12)) + '...' : escapedFilename}</span>
                                 <span>${utils.formatSize(item.size)}</span>
                             </div>
                             ${shareRow}
@@ -1053,7 +1058,7 @@
                     const isStarred = child.item && this.isStarred(fullPath);
                     const badgeType = child.item ? this.getBadgeType(child.item.type) : 'raw';
 
-                    const encodedPath = encodeURIComponent(fullPath);
+                    const encodedPath = utils.encodeArg(fullPath);
 
                     // Every node (including top-level entries) renders its own
                     // row - only the synthetic tree root itself has no row.
@@ -1069,7 +1074,7 @@
                         </div>`;
 
                     if (hasChildren) {
-                        html += `<div class="tree-children ${isExpanded ? '' : 'collapsed'}" id="tree-${fullPath.replace(/\//g, '_')}">`;
+                        html += `<div class="tree-children ${isExpanded ? '' : 'collapsed'}" id="tree-${utils.escapeHtml(fullPath.replace(/\//g, '_'))}">`;
                         html += this.renderTreeNode(child, fullPath);
                         html += '</div>';
                     }
@@ -1239,7 +1244,7 @@
                         <span class="share-url" title="${url}">${utils.escapeHtml(shareUrl)}</span>
                         ${hasCode ? '<span class="share-code-display">🔑 ' + utils.escapeHtml(item.code) + '</span>' : ''}
                         <span style="font-size: 12px; color: var(--gray-500);">⏱ ${expiryLabel}</span>
-                        <button class="btn btn-sm btn-outline" onclick="generateQRCode('qrcode', '${fullShareUrl}');const overlay = document.getElementById('imageOverlay'); if(overlay){ overlay.style.display = 'flex'; }; app.copyText('${url}');" data-tooltip="Copy link">📋</button>
+                        <button class="btn btn-sm btn-outline" data-url="${url}" onclick="generateQRCode('qrcode', this.dataset.url);const overlay = document.getElementById('imageOverlay'); if(overlay){ overlay.style.display = 'flex'; }; app.copyText(this.dataset.url);" data-tooltip="Copy link">📋</button>
                         <div id="imageOverlay" onclick="this.style.display='none'"  style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); justify-content: center; align-items: center; z-index: 1000;">
                             <div id="qrcode"></div>
                         </div>
@@ -1295,7 +1300,7 @@
                     <div class="comment-panel">
                         <h4>📝 Notes</h4>
                         <textarea id="commentTextarea" class="comment-textarea" placeholder="Add notes about this item...">${utils.escapeHtml(comment)}</textarea>
-                        <button class="btn btn-primary btn-sm" style="margin-top: 8px;" onclick="app.saveCommentToKV('${encodeURIComponent(itemName)}')">💾 Save</button>
+                        <button class="btn btn-primary btn-sm" style="margin-top: 8px;" onclick="app.saveCommentToKV('${utils.encodeArg(itemName)}')">💾 Save</button>
                     </div>`;
             },
 
@@ -1491,7 +1496,7 @@
                         <h3 style="margin-bottom: 10px;">${utils.escapeHtml(filename)}</h3>
                         <div class="audio-player">
                             <audio id="audioElement" controls preload="metadata">
-                                <source src="${url}" type="${type}">
+                                <source src="${url}" type="${utils.escapeHtml(type)}">
                                 Your browser does not support the audio element.
                             </audio>
                         </div>
@@ -1524,7 +1529,7 @@
                     ${this.getActions()}
                     <div style="text-align: center; background: #1a1a2e; padding: 20px; border-radius: 8px; flex: 1; display: flex; flex-direction: column; justify-content: center;">
                         <video id="videoElement" controls preload="metadata" style="max-width: 100%; max-height: 60vh; border-radius: 8px; margin: 0 auto;">
-                            <source src="${url}" type="${type}">
+                            <source src="${url}" type="${utils.escapeHtml(type)}">
                             Your browser does not support the video element.
                         </video>
                         <div style="margin-top: 15px; color: #aaa;">
@@ -1564,13 +1569,13 @@
                         <div class="audio-container" style="flex: 1; display: flex; flex-direction: column; justify-content: center;">
                             <div class="audio-icon">${icon}</div>
                             <audio id="audioElement" controls preload="metadata" style="max-width: 500px; margin: 20px auto;">
-                                <source src="${url}" type="${contentType}">
+                                <source src="${url}" type="${utils.escapeHtml(contentType)}">
                             </audio>
                         </div>`;
                 } else if (isVideo) {
                     viewerHtml = `
                         <video id="videoElement" controls preload="metadata" style="max-width: 100%; max-height: 60vh; border-radius: 8px;">
-                            <source src="${url}" type="${contentType}">
+                            <source src="${url}" type="${utils.escapeHtml(contentType)}">
                         </video>`;
                 } else if (isPdf) {
                     viewerHtml = `<iframe src="${url}" style="flex: 1; border: none; width: 100%; height: 100%; min-height: 60vh; background: #525659; border-radius: 8px;"></iframe>`;
@@ -1759,8 +1764,13 @@
 
                 try {
                     let url = `${this.current.name}?key=${encodeURIComponent(this.key)}`;
-                    if (filenameChanged) url += `&filename=${encodeURIComponent(newFilename)}`;
-                    if (pathChanged) url += `&rename_to=${encodeURIComponent(newPath)}`;
+                    // A filename-only change must use set_name: a bare POST
+                    // would store its empty body over the file.
+                    if (pathChanged) {
+                        url += `&rename_to=${encodeURIComponent(newPath)}&filename=${encodeURIComponent(newFilename)}`;
+                    } else {
+                        url += `&set_name=${encodeURIComponent(newFilename)}`;
+                    }
 
                     let res = await fetch(url, { method: 'POST' });
 
@@ -1932,7 +1942,7 @@
                     status.innerHTML = '<span style="color: #22c55e;">✓ Valid JSON</span>';
                     return true;
                 } catch (e) {
-                    status.innerHTML = `<span style="color: #ef4444;">✕ Invalid JSON: ${e.message}</span>`;
+                    status.innerHTML = `<span style="color: #ef4444;">✕ Invalid JSON: ${utils.escapeHtml(e.message)}</span>`;
                     return false;
                 }
             },
@@ -1965,7 +1975,9 @@
             },
 
             syntaxHighlightJson(obj) {
-                const json = JSON.stringify(obj, null, 2);
+                // Escape markup but keep quotes, which the highlighter matches on.
+                const json = JSON.stringify(obj, null, 2)
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
                 return json.replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g, (match) => {
                     let cls = 'number';
                     if (/^"/.test(match)) {

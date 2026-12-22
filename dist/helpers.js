@@ -176,10 +176,19 @@ export function jsonError(msg, status) {
 
 export async function processRequest(request, config) {
   const url = new URL(request.url);
-  const targetUrl = new URL(
-    config.forwardPathname + url.search,
-    config.targetUrl
-  );
+  const base = new URL(config.targetUrl);
+  // "//host" or "/\\host" would be read as a different host, so collapse
+  // leading slashes and confirm the origin did not change.
+  const path = "/" + config.forwardPathname.replace(/^[\/\\]+/, "");
+  // Never send this Worker's own API key upstream.
+  const isSecret = (v) => config.secret && timingSafeEqual(v, config.secret);
+  if (url.searchParams.getAll("key").some(isSecret)) {
+    url.searchParams.delete("key");
+  }
+  const targetUrl = new URL(path + url.search, base);
+  if (targetUrl.origin !== base.origin) {
+    throw new Error("Forward target escapes the configured host");
+  }
   console.log(
     `processRequest: method:${request.method}, targetUrl:${targetUrl}`
   );
@@ -196,6 +205,14 @@ export async function processRequest(request, config) {
     "x-forwarded-proto",
   ];
   headersToRemove.forEach((header) => headers.delete(header));
+  if (config.secret) {
+    if (timingSafeEqual(headers.get("authorization"), `Bearer ${config.secret}`)) {
+      headers.delete("authorization");
+    }
+    if (headers.get("referer")?.includes(config.secret)) {
+      headers.delete("referer");
+    }
+  }
 
   // Rewrite Destination header for WebDAV MOVE/COPY
   if (["MOVE", "COPY"].includes(request.method)) {

@@ -82,12 +82,7 @@ export async function handleRequest(request, env) {
 
 
         if (pathname.startsWith("/_download/")) {
-            const result =   await handleTokenDownload(request, env);
-            if (result instanceof Response) {
-                return result;
-            }else{
-                return await handleStore(result, request, env, { sParam, q, crypt, encbase64, isJson });
-            }
+            return await handleTokenDownload(request, env);
         }
 
         if (isForward) {
@@ -138,11 +133,15 @@ export async function handleRequest(request, env) {
     }
 }
 
+// Share tokens are encrypted with a server secret, so only this Worker can
+// create them. The share code is checked separately against the metadata.
+const shareTokenKey = (env) => `share-token:${env.APIKEYSECRET}`;
+
 // ============================================================
 // HANDLER FUNCTIONS
 // ============================================================
 
-async function handleForwardRequest(request, result, forwardPathname) {
+async function handleForwardRequest(request, env, result, forwardPathname) {
 
     let text = bufferToText(result.value);
     let config;
@@ -155,6 +154,7 @@ async function handleForwardRequest(request, result, forwardPathname) {
         targetUrl: targetUrl,
         forwardPathname: forwardPathname,
         allowedOrigins: ['*'],
+        secret: env.APIKEYSECRET,
         timeout: 100000
     };
 
@@ -165,7 +165,7 @@ async function handleForwardRequest(request, result, forwardPathname) {
     if (content_type && content_type.includes("text/html")) {
         return new Response(null, {
             status: 302,
-            headers: { "Location": `${targetUrl}${forwardPathname}`, "Cache-Control": "no-store" }
+            headers: { "Location": processedRequest.url, "Cache-Control": "no-store" }
         });
     }
     return addCORSHeaders(response, request, forwardConfig);
@@ -183,7 +183,11 @@ async function handleTokenDownload(request, env) {
         return jsonError(`URL ${url} is Invalid`, 404);
     }
     if (path_list.length >= 3 && path_list[2].startsWith("share=")) {
-        shareCode = path_list[2].slice(6);
+        try {
+            shareCode = decodeURIComponent(path_list[2].slice(6));
+        } catch (e) {
+            return jsonError("Invalid share link", 404);
+        }
     }
     var forward = false;
     if (shareCode) {
@@ -195,9 +199,13 @@ async function handleTokenDownload(request, env) {
 
 
 
-    const link = decodeURIComponent(path_list[1]);
-
-    const shareLink = decodeURIComponent(await decryptData(link, shareCode));
+    let shareLink;
+    try {
+        const link = decodeURIComponent(path_list[1]);
+        shareLink = decodeURIComponent(await decryptData(link, shareTokenKey(env)));
+    } catch (e) {
+        return jsonError("Invalid share link", 404);
+    }
 
     const path = shareLink.slice(3);
 
@@ -208,28 +216,16 @@ async function handleTokenDownload(request, env) {
         const newMeta = result.metadata || {};
 
 
-        if (newMeta.expiresSec == 0) {
+        // Only items with an explicitly enabled share are reachable.
+        if (!(newMeta.expiresSec >= 1)) {
             return jsonError("Share is Disabled", 404);
         }
-
-        let shared_ok = false;
-        if (timingSafeEqual(shareCode, newMeta.code)) {
-            if (newMeta.expiresSec == 1) {
-                shared_ok = true;
-            } else {
-                const now = Date.now();
-                const dt = now - newMeta.shareActivateStamp;
-                const sec = dt / 1000;
-                if (sec > newMeta.expiresSec) {
-                    shared_ok = false;
-                } else {
-                    shared_ok = true;
-                }
-            }
-        } else {
-            return jsonError(`shareCode ${shareCode} is Wrong`, 404);
+        if (!timingSafeEqual(shareCode, newMeta.code)) {
+            return jsonError("shareCode is Wrong", 404);
         }
 
+        const shared_ok = newMeta.expiresSec == 1 ||
+            (Date.now() - newMeta.shareActivateStamp) / 1000 <= newMeta.expiresSec;
 
         if (shared_ok) {
 
@@ -242,16 +238,6 @@ async function handleTokenDownload(request, env) {
             }
 
             let forwardPathname = pathname.slice(slice_index);
-            console.log("handleTokenDownload: ",request.method)
-
-            if (request.method === "POST" || request.method === "PATCH") {
-                console.log("handleTokenDownload process post")
-
-                console.log("handleTokenDownload: pathname",pathname)
-                console.log("handleTokenDownload: path",path)
-
-                return path;
-            }
 
 
             if (!forward) {
@@ -267,6 +253,11 @@ async function handleTokenDownload(request, env) {
 
                 if (!config_url) {
 
+                    // Share links are read-only.
+                    if (request.method !== "GET" && request.method !== "HEAD") {
+                        return jsonError("Method Not Allowed", 405);
+                    }
+
                     return new Response(result.value, {
                         headers: {
                             "Content-Type": newMeta.filetype,
@@ -279,7 +270,7 @@ async function handleTokenDownload(request, env) {
 
             }
 
-            return handleForwardRequest(request, result, forwardPathname);
+            return handleForwardRequest(request, env, result, forwardPathname);
         }
     }
 
@@ -289,7 +280,7 @@ async function handleTokenDownload(request, env) {
 async function handleForward(pathname, forwardPathname, request, env, { crypt, q }) {
     const result = await env.JSONBIN.getWithMetadata(pathname, "arrayBuffer");
     if (!result?.value) return jsonError(`Forward config not found`, 404);
-    return handleForwardRequest(request, result, forwardPathname);
+    return handleForwardRequest(request, env, result, forwardPathname);
 
 }
 
@@ -326,6 +317,10 @@ async function handleGet(pathname, env, { sParam, q, crypt, encbase64, redirect,
     if (q || isJson || redirect) storeHint = "json";
     const isRaw = storeHint === "raw";
     const wantDownload = searchParams.has("download") || searchParams.has("dl");
+    // A share is created only when share settings are given; a plain
+    // download returns the file and leaves any existing share untouched.
+    const wantShare = wantDownload &&
+        ["expires", "code", "json_response"].some((p) => searchParams.has(p));
 
     if (!isRaw) {
         const result = await env.JSONBIN.getWithMetadata(pathname, "arrayBuffer");
@@ -345,8 +340,18 @@ async function handleGet(pathname, env, { sParam, q, crypt, encbase64, redirect,
 
         const json = JSON.parse(text);
 
-        if (wantDownload) {
+        if (wantShare) {
             return createDownloadToken(pathname, "application/json", searchParams, env, crypt);
+        }
+        if (wantDownload) {
+            const name = searchParams.get("filename") || meta.filename || pathname.split("/").pop() || "file";
+            return new Response(text, {
+                headers: {
+                    "Content-Type": "application/json",
+                    "Content-Disposition": `attachment; filename="file"; filename*=UTF-8''${encodeURIComponent(name)}`,
+                    "Cache-Control": "no-store"
+                }
+            });
         }
 
         if (redirect) {
@@ -383,7 +388,7 @@ async function handleGet(pathname, env, { sParam, q, crypt, encbase64, redirect,
         return jsonError(`Decryption failed`, 401);
     }
 
-    if (wantDownload) {
+    if (wantShare) {
         return createDownloadToken(pathname, filetype, searchParams, env, crypt, filename);
     }
 
@@ -407,7 +412,7 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
     if (searchParams.has("rename_to")) {
         const newPath = searchParams.get("rename_to").trim();
 
-        if (!newPath || !newPath.startsWith("/")) {
+        if (!newPath || !newPath.startsWith("/") || newPath.startsWith("//")) {
             return jsonError("New path must start with /", 400);
         }
         if (newPath === pathname) {
@@ -423,7 +428,7 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
         if (!result || !result.value) return jsonError("Source item not found", 404);
 
         let newMeta = result.metadata || {};
-        newMeta.filename = filename;
+        newMeta.filename = searchParams.get("filename")?.trim() || newMeta.filename || filename;
         newMeta.code = null;
         newMeta.shareLink = null;
         newMeta.shareActivateStamp = null;
@@ -486,18 +491,21 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
 
         const result = await env.JSONBIN.getWithMetadata(pathname);
 
-        if (result?.value) {
+        // A field update (?q=) merges into the stored object, so refuse it
+        // unless that object can be read. A full replace needs no old value.
+        if (q && result?.value) {
             const meta = result.metadata || {};
             let val = result.value;
-            if (meta.crypt && crypt) {
-                try { val = await decryptData(val, crypt); } catch (e) { }
+            if (meta.crypt) {
+                if (!crypt) return jsonError(`${pathname} is encrypted`, 403);
+                try { val = await decryptAndDecode(val, crypt); } catch (e) { return jsonError("Decryption failed", 401); }
             }
-            try {
-                existing = JSON.parse(val);
-                existing_meta = meta;
-
-            } catch (e) { }
+            try { existing = JSON.parse(val); } catch (e) { existing = null; }
+            if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+                return jsonError("Stored value is not a JSON object", 400);
+            }
         }
+        existing_meta = result?.metadata || {};
 
         let bodyText = await request.text();
         if (encbase64) bodyText = utf8ToBase64(bodyText);
@@ -571,9 +579,9 @@ async function createDownloadToken(pathname, filetype, searchParams, env, crypt,
     const newMeta = result.metadata || {};
 
     const link = `/_s${encodeURIComponent(pathname)}`;
-    var shareLink = `/_download/${encodeURIComponent(await encryptData(link, code))}`;
+    var shareLink = `/_download/${encodeURIComponent(await encryptData(link, shareTokenKey(env)))}`;
     if (code) {
-        shareLink += `/share=${code}`;
+        shareLink += `/share=${encodeURIComponent(code)}`;
     }
 
     newMeta.code = code;
@@ -594,7 +602,7 @@ async function createDownloadToken(pathname, filetype, searchParams, env, crypt,
     return new Response(null, {
         status: 302,
         headers: {
-            Location: `/${shareLink}`,
+            Location: shareLink,
             "Cache-Control": "no-store"
         }
     });
