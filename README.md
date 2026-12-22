@@ -65,6 +65,16 @@ you should write json with `url` filed
 then visit https://jsonbin.your-account.workers.dev/test?key=yourapi&redirect=1
 
 
+## Behaviour and limits
+
+- **Share links** are read-only, and work only while sharing is enabled. A link to a forward config (`{"url": ...}`) passes requests, including POST, to that URL.
+- Links are tied to `APIKEYSECRET`: changing it invalidates every share link.
+- `?dl=1` or `?download` downloads a file. Add `expires` (and optionally `code`) to create a share: `expires=0` disables, `1` never expires, other values are seconds.
+- **Upload limits:** 25 MiB, or 19,660,751 bytes for encrypted JSON. Set the variable `MAX_ENCRYPTED_BYTES` to lower the limit for encrypted uploads (useful if encryption exceeds your plan's CPU limit).
+- **Rate limit:** 120 requests a minute per IP. Three failed keys or share codes block the IP for one minute. Counts are kept per Worker instance.
+
+Run the tests with `npm test` (Node 20 or later).
+
 ## deploy on cloudflare
 
 you can deploy this code on Workers or Pages

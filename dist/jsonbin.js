@@ -510,6 +510,10 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
     // Reject on the declared size, before the body is read into memory.
     let limit = MAX_VALUE_BYTES;
     if (crypt) limit = storetype === "json" ? MAX_ENCRYPTED_JSON_BYTES : MAX_ENCRYPTED_FILE_BYTES;
+    // Optional lower cap for encrypted uploads, to stay within the CPU limit.
+    if (crypt && Number(env.MAX_ENCRYPTED_BYTES) > 0) {
+        limit = Math.min(limit, Number(env.MAX_ENCRYPTED_BYTES));
+    }
     if (Number(request.headers.get("content-length")) > limit) return tooLarge(limit);
 
     if (storetype === "json") {
