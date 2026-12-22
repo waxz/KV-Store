@@ -130,6 +130,9 @@ export async function decryptBinary(ciphertext, key) {
 // Stored format for encrypted files: magic | salt(16) | iv(12) | ciphertext.
 const BINARY_MAGIC = new Uint8Array([0, 0x45, 0x4e, 0x43, 0x31]); // "\0ENC1"
 
+// Bytes added by encryptBytes: magic, salt, IV and the 16-byte GCM tag.
+export const ENCRYPTION_OVERHEAD = BINARY_MAGIC.length + 16 + 12 + 16;
+
 export async function encryptBytes(buffer, key) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));

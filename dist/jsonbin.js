@@ -4,6 +4,7 @@ import {
     arrayBufferToBase64,
     base64ToUint8Array,
     encryptBytes,
+    ENCRYPTION_OVERHEAD,
     decryptStored,
     utf8ToBase64,
     base64ToUtf8,
@@ -135,6 +136,13 @@ export async function handleRequest(request, env) {
 // Cloudflare KV limits.
 const MAX_VALUE_BYTES = 25 * 1024 * 1024;
 const MAX_METADATA_BYTES = 1024;
+// Encryption adds to the size, so the largest input is below the value limit.
+const MAX_ENCRYPTED_FILE_BYTES = MAX_VALUE_BYTES - ENCRYPTION_OVERHEAD;
+// Encrypted JSON is stored as base64 text: 4 bytes for every 3, after
+// 42 bytes of salt, IV and separators and a 16-byte authentication tag.
+const MAX_ENCRYPTED_JSON_BYTES = Math.floor((MAX_VALUE_BYTES - 42) / 4) * 3 - 16;
+const tooLarge = (limit) =>
+    jsonError(`File is too large (limit ${limit} bytes)`, 413);
 const metadataTooLarge = (meta) =>
     new TextEncoder().encode(JSON.stringify(meta)).length > MAX_METADATA_BYTES;
 
@@ -499,6 +507,11 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
         storetype = (q || isJson || contentType.includes("json")) ? "json" : "raw";
     }
 
+    // Reject on the declared size, before the body is read into memory.
+    let limit = MAX_VALUE_BYTES;
+    if (crypt) limit = storetype === "json" ? MAX_ENCRYPTED_JSON_BYTES : MAX_ENCRYPTED_FILE_BYTES;
+    if (Number(request.headers.get("content-length")) > limit) return tooLarge(limit);
+
     if (storetype === "json") {
         let existing = {};
         let existing_meta = {};
@@ -532,6 +545,8 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
         let dataToStore = JSON.stringify(existing);
         let metaToStore = existing_meta;
 
+        // A field update can grow the object past the size of the request.
+        if (new TextEncoder().encode(dataToStore).length > limit) return tooLarge(limit);
         if (crypt) dataToStore = await encryptData(dataToStore, crypt);
         metaToStore.crypt = !!crypt;
         metaToStore.filename = filename;
@@ -556,12 +571,11 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
 
 
         const buffer = await request.arrayBuffer();
+        // Content-Length can be absent, so check the real size too.
+        if (buffer.byteLength > limit) return tooLarge(limit);
         let toStore = buffer;
 
         if (crypt) toStore = await encryptBytes(buffer, crypt);
-        if (toStore.byteLength > MAX_VALUE_BYTES) {
-            return jsonError("File is too large (25 MiB limit)", 413);
-        }
         let metaToStore = existing_meta;
         metaToStore.filename = filename;
         metaToStore.filetype = contentType || "application/octet-stream";
