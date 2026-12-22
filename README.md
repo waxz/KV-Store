@@ -18,12 +18,12 @@ A simple json store based on cloudflare KV
 ```
 - create shared link with sharecode
 ```
-https://upgraded-memory-4jqrgj567x73jx75-8788.app.github.dev/_download/iVmR1s4gtCRN7%2FwM%3Aa0O0lYj0uL%2FjmkKKYOUJ7FWQHcaDoTCgeg9s/share=123
+https://upgraded-memory-4jqrgj567x73jx75-8788.app.github.dev/_s/q7Xk2mPb9dRt4LwZ.123
 ```
 - use it as an api forward or anything
 
 ```
-curl "https://upgraded-memory-4jqrgj567x73jx75-8788.app.github.dev/_download/iVmR1s4gtCRN7%2FwM%3Aa0O0lYj0uL%2FjmkKKYOUJ7FWQHcaDoTCgeg9s/share=123/api"
+curl "https://upgraded-memory-4jqrgj567x73jx75-8788.app.github.dev/_s/q7Xk2mPb9dRt4LwZ.123/api"
 
 # equals to
 curl "https://www.yourapi.com/api"
@@ -68,7 +68,8 @@ then visit https://jsonbin.your-account.workers.dev/test?key=yourapi&redirect=1
 ## Behaviour and limits
 
 - **Share links** are read-only, and work only while sharing is enabled. A link to a forward config (`{"url": ...}`) passes requests, including POST, to that URL.
-- Links are tied to `APIKEYSECRET`: changing it invalidates every share link.
+- A link looks like `/_s/<id>` (or `/_s/<id>.<code>`), with a random 16-character ID. Sharing again, renaming or deleting the item revokes the old link.
+- Changing `APIKEYSECRET` does **not** revoke links. Share the item again, or delete it, to revoke one.
 - `?dl=1` or `?download` downloads a file. Add `expires` (and optionally `code`) to create a share: `expires=0` disables, `1` never expires, other values are seconds.
 - **Upload limits:** 25 MiB, or 19,660,751 bytes for encrypted JSON. Set the variable `MAX_ENCRYPTED_BYTES` to lower the limit for encrypted uploads (useful if encryption exceeds your plan's CPU limit).
 - **Rate limit:** 120 requests a minute per IP. Three failed keys or share codes block the IP for one minute. Counts are kept per Worker instance.

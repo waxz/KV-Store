@@ -20,12 +20,13 @@ const ok=m=>process.stdout.write('ok '+m+'\n');
 let seen=[];globalThis.fetch=async r=>{seen.push(r);return new Response('up')};
 
 await put('/secret','{"a":1}');
-for(const code of ['','k']){const t=await forge('/secret',code);
- for(const m of ['GET','POST']){const r=await call('/_download/'+t,{method:m});assert.equal(r.status,404)}}
-assert.equal(val('/secret'),'"{\\"a\\":1}"');ok('forged tokens rejected');
+for(const p of ['/_s/AAAAAAAAAAAAAAAA','/_s/secret','/_s/','/_download/x'])
+ for(const m of ['GET','POST']){const r=await call(p,{method:m});assert.ok([401,404].includes(r.status),p)}
+assert.equal(val('/secret'),'"{\\"a\\":1}"');ok('guessed links rejected');
 const real=await share('/secret');
 assert.equal((await call(real)).status,200);
-assert.equal((await call(real.replace('share=c','share=d'))).status,404);
+assert.match(real,/^\/_s\/[\w-]{16}\.c$/);
+assert.equal((await call(real.replace(/\.c$/,'.d'))).status,404);
 for(const q of ['','?rename_to=/x&force=1','?set_type=text/html','?update_meta=1'])
  assert.equal((await call(real+q,{method:'POST',body:'z'})).status,405);
 assert.equal((await call(real,{method:'DELETE'})).status,405);
@@ -35,12 +36,24 @@ assert.equal((await call(await share('/secret','expires=0&code=c'))).status,404)
 const exp=await share('/secret','expires=5&code=c');const m=meta('/secret');m.shareActivateStamp-=6000;store.get('/secret').m=JSON.stringify(m);
 assert.equal((await call(exp)).status,404);ok('codes, disabled and expiry');
 
+const records=()=>[...store.keys()].filter(k=>k.startsWith('share:'));
+await put('/rv','data','text/plain');
+const a1=await share('/rv','expires=1');const a2=await share('/rv','expires=1');
+assert.equal((await call(a1)).status,404);assert.equal((await call(a2)).status,200);
+await call('/rv?key=k&rename_to=/rv2',{method:'POST'});assert.equal((await call(a2)).status,404);
+await put('/rv','new','text/plain');assert.equal((await call(a2)).status,404);
+const a3=await share('/rv2','expires=1');const nrec=records().length;
+await call('/rv2?key=k',{method:'DELETE'});assert.equal((await call(a3)).status,404);assert.equal(records().length,nrec-1);
+await put('/rv2','again','text/plain');assert.equal((await call(a3)).status,404);
+const listed=await (await call('/_q/?list&json_response=1&key=k')).json();
+assert.ok(listed.every(i=>i.name.startsWith('/')));ok('revocation and listing');
+
 await put('/n.txt','body','text/plain');await share('/n.txt');
 const before=meta('/n.txt').shareLink;
 let r=await call('/n.txt?key=k&dl=1');assert.equal(r.status,200);assert.equal(await r.text(),'body');
 assert.match(r.headers.get('content-disposition'),/attachment/);assert.equal(meta('/n.txt').shareLink,before);
 r=await call('/secret?key=k&s=json&dl=1');assert.match(r.headers.get('content-disposition'),/attachment/);
-r=await call('/n.txt?key=k&download&expires=1');assert.match(r.headers.get('location'),/^\/_download\//);ok('download and redirect');
+r=await call('/n.txt?key=k&download&expires=1');assert.match(r.headers.get('location'),/^\/_s\//);ok('download and redirect');
 
 await call('/n.txt?key=k&set_name=shown.txt',{method:'POST'});
 await call('/n.txt?key=k&rename_to=/m.txt',{method:'POST'});
@@ -83,7 +96,7 @@ for(let i=0;i<2100;i++)store.set('/p'+i,{v:'x',m:null});
 store.forEach(e=>{if(!e.m)e.m='null'});
 assert.equal((await (await call('/_q/?list&json_response=1&key=k')).json()).length,store.size);ok('limits and pagination');
 let c=[];for(let i=0;i<121;i++)c.push((await call('/p1?key=k',{},'same')).status);assert.ok(c.slice(0,120).every(x=>x===200)&&c[120]===429);
-c=[];for(let i=0;i<5;i++)c.push((await call(s.replace('share=c','share=zz'),{},'bf')).status);assert.deepEqual(c,[404,404,404,403,403]);
+c=[];for(let i=0;i<5;i++)c.push((await call(s.replace(/\.c$/,'.zz'),{},'bf')).status);assert.deepEqual(c,[404,404,404,403,403]);
 c=[];for(let i=0;i<5;i++)c.push((await call('/p1?key=bad',{},'bf2')).status);assert.deepEqual(c,[401,401,401,403,403]);ok('rate limit and bans');
 
 const MAX=25*1048576, F=MAX-49, J=Math.floor((MAX-42)/4)*3-16;

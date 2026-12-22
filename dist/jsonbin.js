@@ -81,7 +81,7 @@ export async function handleRequest(request, env) {
 
 
 
-        if (pathname.startsWith("/_download/")) {
+        if (pathname.startsWith("/_s/")) {
             return await handleTokenDownload(request, env);
         }
 
@@ -121,7 +121,9 @@ export async function handleRequest(request, env) {
         }
 
         if (request.method === "DELETE") {
+            const { metadata } = await env.JSONBIN.getWithMetadata(pathname, "arrayBuffer");
             await env.JSONBIN.delete(pathname);
+            await dropShare(env, metadata);
             return jsonOK({ deleted: true });
         }
 
@@ -146,9 +148,20 @@ const tooLarge = (limit) =>
 const metadataTooLarge = (meta) =>
     new TextEncoder().encode(JSON.stringify(meta)).length > MAX_METADATA_BYTES;
 
-// Share tokens are encrypted with a server secret, so only this Worker can
-// create them. The share code is checked separately against the metadata.
-const shareTokenKey = (env) => `share-token:${env.APIKEYSECRET}`;
+// A share link carries a random ID. KV maps the ID to the item, and the item's
+// metadata names its one live ID, so a new share, rename or delete revokes the
+// old link. Item keys start with "/", so no request path can reach a record.
+const SHARE_RECORD = "share:";
+
+// 96 random bits as 16 URL-safe characters: too many to guess.
+function newShareId() {
+    const bytes = crypto.getRandomValues(new Uint8Array(12));
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+async function dropShare(env, meta) {
+    if (meta?.shareId) await env.JSONBIN.delete(SHARE_RECORD + meta.shareId);
+}
 
 // ============================================================
 // HANDLER FUNCTIONS
@@ -185,74 +198,49 @@ async function handleForwardRequest(request, env, result, forwardPathname) {
 
 }
 
+// Link format: /_s/<id>[.<code>][/path to forward]
 async function handleTokenDownload(request, env) {
-    const url = new URL(request.url);
-    const { searchParams } = url;
-    const pathname = url.pathname;
-    var path_list = pathname.slice(1).split("/");
-
-    var shareCode = "";
-    if (path_list.length < 2) {
-        return jsonError(`URL ${url} is Invalid`, 404);
-    }
-    if (path_list.length >= 3 && path_list[2].startsWith("share=")) {
-        try {
-            shareCode = decodeURIComponent(path_list[2].slice(6));
-        } catch (e) {
-            return jsonError("Invalid share link", 404);
-        }
-    }
-    var forward = false;
-    if (shareCode) {
-        forward = path_list.length >= 4;
-    } else {
-        forward = path_list.length >= 3;
-    }
-
-
-
-
-    let shareLink;
+    const { pathname } = new URL(request.url);
+    const segment = pathname.slice("/_s/".length).split("/")[0];
+    const dot = segment.indexOf(".");
+    const id = dot === -1 ? segment : segment.slice(0, dot);
+    let shareCode = "";
     try {
-        const link = decodeURIComponent(path_list[1]);
-        shareLink = decodeURIComponent(await decryptData(link, shareTokenKey(env)));
+        if (dot !== -1) shareCode = decodeURIComponent(segment.slice(dot + 1));
     } catch (e) {
+        return jsonError("Invalid share link", 404);
+    }
+
+    const path = /^[A-Za-z0-9_-]{16}$/.test(id)
+        ? await env.JSONBIN.get(SHARE_RECORD + id)
+        : null;
+    if (!path) {
         recordAuthResult(request, false, securityOptions);
         return jsonError("Invalid share link", 404);
     }
 
-    const path = shareLink.slice(3);
+    const result = await env.JSONBIN.getWithMetadata(path, "arrayBuffer");
+    if (!result || !result.value) return jsonError("Source item not found", 404);
+    const newMeta = result.metadata || {};
 
-    if (shareLink.startsWith("/_s/")) {
+    // Only the item's current, explicitly enabled share works.
+    if (newMeta.shareId !== id || !(newMeta.expiresSec >= 1)) {
+        return jsonError("Share is Disabled", 404);
+    }
+    if (!timingSafeEqual(shareCode, newMeta.code)) {
+        recordAuthResult(request, false, securityOptions);
+        return jsonError("shareCode is Wrong", 404);
+    }
 
-        const result = await env.JSONBIN.getWithMetadata(path, "arrayBuffer");
-        if (!result || !result.value) return jsonError("Source item not found", 404);
-        const newMeta = result.metadata || {};
+    const shared_ok = newMeta.expiresSec == 1 ||
+        (Date.now() - newMeta.shareActivateStamp) / 1000 <= newMeta.expiresSec;
 
-
-        // Only items with an explicitly enabled share are reachable.
-        if (!(newMeta.expiresSec >= 1)) {
-            return jsonError("Share is Disabled", 404);
-        }
-        if (!timingSafeEqual(shareCode, newMeta.code)) {
-            recordAuthResult(request, false, securityOptions);
-            return jsonError("shareCode is Wrong", 404);
-        }
-
-        const shared_ok = newMeta.expiresSec == 1 ||
-            (Date.now() - newMeta.shareActivateStamp) / 1000 <= newMeta.expiresSec;
-
-        if (shared_ok) {
+    if (shared_ok) {
 
             const filename = sanitizeFilename(newMeta.filename || path.split("/").pop() || "data");
 
-            // check valid url
-            let slice_index = 2 + path_list[0].length + path_list[1].length;
-            if (shareCode) {
-                slice_index += 1 + path_list[2].length
-            }
-
-            let forwardPathname = pathname.slice(slice_index);
+            let forwardPathname = pathname.slice("/_s/".length + segment.length);
+            const forward = forwardPathname !== "";
 
 
             if (!forward) {
@@ -286,7 +274,6 @@ async function handleTokenDownload(request, env) {
             }
 
             return handleForwardRequest(request, env, result, forwardPathname);
-        }
     }
 
     return jsonError("shareCode Expires", 404);
@@ -310,13 +297,14 @@ async function handleList(searchParams, env) {
 
     const items = [];
     for (const key of keys) {
+        if (key.name.startsWith(SHARE_RECORD)) continue;
         const meta = key.metadata || {};
         items.push({
             name: key.name,
             size: meta.size || "?",
             filetype: meta.filetype || "json/raw",
             filename: meta.filename || "-",
-            shareLink: meta.shareLink || "",
+            shareLink: meta.shareId ? meta.shareLink : "",
             code: meta.code || "",
             expiresSec: meta.expiresSec ?? "",
             shareActivateStamp: meta.shareActivateStamp || "",
@@ -449,6 +437,12 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
         if (!result || !result.value) return jsonError("Source item not found", 404);
 
         let newMeta = result.metadata || {};
+        await dropShare(env, newMeta);
+        if (destExists) {
+            const target = await env.JSONBIN.getWithMetadata(newPath, "arrayBuffer");
+            await dropShare(env, target.metadata);
+        }
+        newMeta.shareId = null;
         newMeta.filename = searchParams.get("filename")?.trim() || newMeta.filename || filename;
         newMeta.code = null;
         newMeta.shareLink = null;
@@ -610,12 +604,12 @@ async function createDownloadToken(pathname, filetype, searchParams, env, crypt,
     if (!result || !result.value) return jsonError("Source item not found", 404);
     const newMeta = result.metadata || {};
 
-    const link = `/_s${encodeURIComponent(pathname)}`;
-    var shareLink = `/_download/${encodeURIComponent(await encryptData(link, shareTokenKey(env)))}`;
-    if (code) {
-        shareLink += `/share=${encodeURIComponent(code)}`;
-    }
+    const oldShare = { shareId: newMeta.shareId };
+    const shareId = newShareId();
+    let shareLink = `/_s/${shareId}`;
+    if (code) shareLink += `.${encodeURIComponent(code)}`;
 
+    newMeta.shareId = shareId;
     newMeta.code = code;
     newMeta.shareActivateStamp = Date.now();
     newMeta.expiresSec = expiresSec;
@@ -624,8 +618,11 @@ async function createDownloadToken(pathname, filetype, searchParams, env, crypt,
         return jsonError("No room for share data: shorten the note or filename", 413);
     }
 
-
+    // KV removes timed records by itself; its minimum lifetime is 60 seconds.
+    const ttl = expiresSec > 1 ? { expirationTtl: Math.max(expiresSec, 60) } : undefined;
+    await env.JSONBIN.put(SHARE_RECORD + shareId, pathname, ttl);
     await env.JSONBIN.put(pathname, result.value, { metadata: newMeta });
+    await dropShare(env, oldShare);
 
     if (searchParams.has("json_response")) {
         return jsonOK({
