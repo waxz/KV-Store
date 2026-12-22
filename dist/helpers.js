@@ -127,6 +127,52 @@ export async function decryptBinary(ciphertext, key) {
   return base64ToUint8Array(b64).buffer;
 }
 
+// Stored format for encrypted files: magic | salt(16) | iv(12) | ciphertext.
+const BINARY_MAGIC = new Uint8Array([0, 0x45, 0x4e, 0x43, 0x31]); // "\0ENC1"
+
+// Bytes added by encryptBytes: magic, salt, IV and the 16-byte GCM tag.
+export const ENCRYPTION_OVERHEAD = BINARY_MAGIC.length + 16 + 12 + 16;
+
+export async function encryptBytes(buffer, key) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aesKey = await deriveAESKey(key, salt);
+  const encrypted = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, buffer)
+  );
+  const out = new Uint8Array(BINARY_MAGIC.length + 28 + encrypted.length);
+  out.set(BINARY_MAGIC, 0);
+  out.set(salt, BINARY_MAGIC.length);
+  out.set(iv, BINARY_MAGIC.length + 16);
+  out.set(encrypted, BINARY_MAGIC.length + 28);
+  return out.buffer;
+}
+
+// Reads any encrypted value: the binary format above, or the older text
+// format holding either JSON or a base64-encoded file.
+export async function decryptStored(buffer, key) {
+  const bytes = new Uint8Array(buffer);
+  if (BINARY_MAGIC.every((b, i) => bytes[i] === b)) {
+    const start = BINARY_MAGIC.length;
+    const aesKey = await deriveAESKey(key, bytes.subarray(start, start + 16));
+    return crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: bytes.subarray(start + 16, start + 28) },
+      aesKey,
+      bytes.subarray(start + 28)
+    );
+  }
+  const plain = await decryptData(new TextDecoder().decode(bytes), key);
+  // Base64 never contains braces or brackets, so this cannot match a file.
+  if (!/^\s*[\[{"]/.test(plain)) {
+    try {
+      return base64ToUint8Array(plain).buffer;
+    } catch {
+      // not base64: fall through to the text itself
+    }
+  }
+  return new TextEncoder().encode(plain).buffer;
+}
+
 // --- utility helpers ---
 
 export function sanitizeFilename(name) {
@@ -176,10 +222,19 @@ export function jsonError(msg, status) {
 
 export async function processRequest(request, config) {
   const url = new URL(request.url);
-  const targetUrl = new URL(
-    config.forwardPathname + url.search,
-    config.targetUrl
-  );
+  const base = new URL(config.targetUrl);
+  // "//host" or "/\\host" would be read as a different host, so collapse
+  // leading slashes and confirm the origin did not change.
+  const path = "/" + config.forwardPathname.replace(/^[\/\\]+/, "");
+  // Never send this Worker's own API key upstream.
+  const isSecret = (v) => config.secret && timingSafeEqual(v, config.secret);
+  if (url.searchParams.getAll("key").some(isSecret)) {
+    url.searchParams.delete("key");
+  }
+  const targetUrl = new URL(path + url.search, base);
+  if (targetUrl.origin !== base.origin) {
+    throw new Error("Forward target escapes the configured host");
+  }
   console.log(
     `processRequest: method:${request.method}, targetUrl:${targetUrl}`
   );
@@ -196,6 +251,14 @@ export async function processRequest(request, config) {
     "x-forwarded-proto",
   ];
   headersToRemove.forEach((header) => headers.delete(header));
+  if (config.secret) {
+    if (timingSafeEqual(headers.get("authorization"), `Bearer ${config.secret}`)) {
+      headers.delete("authorization");
+    }
+    if (headers.get("referer")?.includes(config.secret)) {
+      headers.delete("referer");
+    }
+  }
 
   // Rewrite Destination header for WebDAV MOVE/COPY
   if (["MOVE", "COPY"].includes(request.method)) {

@@ -3,8 +3,9 @@ import {
     decryptData,
     arrayBufferToBase64,
     base64ToUint8Array,
-    encryptBinary,
-    decryptBinary,
+    encryptBytes,
+    ENCRYPTION_OVERHEAD,
+    decryptStored,
     utf8ToBase64,
     base64ToUtf8,
     sanitizeFilename,
@@ -18,14 +19,13 @@ import {
     forwardRequest,
     addCORSHeaders,
     bufferToText,
-    decryptAndDecode,
     timingSafeEqual
 } from './helpers.js';
 
 import { checkRateAndBan, recordAuthResult } from './security.js';
 // Define your parameters globally or pull them from an external configuration file
 const securityOptions = {
-  rateLimit: 10,          // Stricter rate limit
+  rateLimit: 120,         // Requests per minute; the UI uses several per action
   maxAuthFails: 3,        // Lower tolerance for bad login attempts
   banDuration: 60000     // Shorter ban duration (1 minutes in ms)
 };
@@ -81,13 +81,8 @@ export async function handleRequest(request, env) {
 
 
 
-        if (pathname.startsWith("/_download/")) {
-            const result =   await handleTokenDownload(request, env);
-            if (result instanceof Response) {
-                return result;
-            }else{
-                return await handleStore(result, request, env, { sParam, q, crypt, encbase64, isJson });
-            }
+        if (pathname.startsWith("/_s/")) {
+            return await handleTokenDownload(request, env);
         }
 
         if (isForward) {
@@ -99,16 +94,16 @@ export async function handleRequest(request, env) {
         const expectedHeader = `Bearer ${APIKEY}`;
 
         if (authHeader && !timingSafeEqual(authHeader, expectedHeader)) {
-            recordAuthResult(request, false);
+            recordAuthResult(request, false, securityOptions);
             return jsonError("Authorization Failed: Invalid Authorization header", 401);
         } else if (keyFromQuery && !timingSafeEqual(keyFromQuery, APIKEY)) {
-            recordAuthResult(request, false);
+            recordAuthResult(request, false, securityOptions);
             return jsonError("Authorization Failed: Invalid key", 401);
         } else if (!authHeader && !keyFromQuery) {
-            recordAuthResult(request, false);
+            recordAuthResult(request, false, securityOptions);
             return jsonError("Authorization Failed: Missing Authorization or key", 401);
         }
-        recordAuthResult(request, true);
+        recordAuthResult(request, true, securityOptions);
 
 
 
@@ -126,7 +121,9 @@ export async function handleRequest(request, env) {
         }
 
         if (request.method === "DELETE") {
+            const { metadata } = await env.JSONBIN.getWithMetadata(pathname, "arrayBuffer");
             await env.JSONBIN.delete(pathname);
+            await dropShare(env, metadata);
             return jsonOK({ deleted: true });
         }
 
@@ -134,15 +131,43 @@ export async function handleRequest(request, env) {
 
     } catch (err) {
         console.error('[ERROR]', err.message, err.stack);
-        return jsonError(err.message || String(err), 500);
+        return jsonError("Internal Server Error", 500);
     }
+}
+
+// Cloudflare KV limits.
+const MAX_VALUE_BYTES = 25 * 1024 * 1024;
+const MAX_METADATA_BYTES = 1024;
+// Encryption adds to the size, so the largest input is below the value limit.
+const MAX_ENCRYPTED_FILE_BYTES = MAX_VALUE_BYTES - ENCRYPTION_OVERHEAD;
+// Encrypted JSON is stored as base64 text: 4 bytes for every 3, after
+// 42 bytes of salt, IV and separators and a 16-byte authentication tag.
+const MAX_ENCRYPTED_JSON_BYTES = Math.floor((MAX_VALUE_BYTES - 42) / 4) * 3 - 16;
+const tooLarge = (limit) =>
+    jsonError(`File is too large (limit ${limit} bytes)`, 413);
+const metadataTooLarge = (meta) =>
+    new TextEncoder().encode(JSON.stringify(meta)).length > MAX_METADATA_BYTES;
+
+// A share link carries a random ID. KV maps the ID to the item, and the item's
+// metadata names its one live ID, so a new share, rename or delete revokes the
+// old link. Item keys start with "/", so no request path can reach a record.
+const SHARE_RECORD = "share:";
+
+// 96 random bits as 16 URL-safe characters: too many to guess.
+function newShareId() {
+    const bytes = crypto.getRandomValues(new Uint8Array(12));
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+async function dropShare(env, meta) {
+    if (meta?.shareId) await env.JSONBIN.delete(SHARE_RECORD + meta.shareId);
 }
 
 // ============================================================
 // HANDLER FUNCTIONS
 // ============================================================
 
-async function handleForwardRequest(request, result, forwardPathname) {
+async function handleForwardRequest(request, env, result, forwardPathname) {
 
     let text = bufferToText(result.value);
     let config;
@@ -155,6 +180,7 @@ async function handleForwardRequest(request, result, forwardPathname) {
         targetUrl: targetUrl,
         forwardPathname: forwardPathname,
         allowedOrigins: ['*'],
+        secret: env.APIKEYSECRET,
         timeout: 100000
     };
 
@@ -165,93 +191,56 @@ async function handleForwardRequest(request, result, forwardPathname) {
     if (content_type && content_type.includes("text/html")) {
         return new Response(null, {
             status: 302,
-            headers: { "Location": `${targetUrl}${forwardPathname}`, "Cache-Control": "no-store" }
+            headers: { "Location": processedRequest.url, "Cache-Control": "no-store" }
         });
     }
     return addCORSHeaders(response, request, forwardConfig);
 
 }
 
+// Link format: /_s/<id>[.<code>][/path to forward]
 async function handleTokenDownload(request, env) {
-    const url = new URL(request.url);
-    const { searchParams } = url;
-    const pathname = url.pathname;
-    var path_list = pathname.slice(1).split("/");
-
-    var shareCode = "";
-    if (path_list.length < 2) {
-        return jsonError(`URL ${url} is Invalid`, 404);
-    }
-    if (path_list.length >= 3 && path_list[2].startsWith("share=")) {
-        shareCode = path_list[2].slice(6);
-    }
-    var forward = false;
-    if (shareCode) {
-        forward = path_list.length >= 4;
-    } else {
-        forward = path_list.length >= 3;
+    const { pathname } = new URL(request.url);
+    const segment = pathname.slice("/_s/".length).split("/")[0];
+    const dot = segment.indexOf(".");
+    const id = dot === -1 ? segment : segment.slice(0, dot);
+    let shareCode = "";
+    try {
+        if (dot !== -1) shareCode = decodeURIComponent(segment.slice(dot + 1));
+    } catch (e) {
+        return jsonError("Invalid share link", 404);
     }
 
+    const path = /^[A-Za-z0-9_-]{16}$/.test(id)
+        ? await env.JSONBIN.get(SHARE_RECORD + id)
+        : null;
+    if (!path) {
+        recordAuthResult(request, false, securityOptions);
+        return jsonError("Invalid share link", 404);
+    }
 
+    const result = await env.JSONBIN.getWithMetadata(path, "arrayBuffer");
+    if (!result || !result.value) return jsonError("Source item not found", 404);
+    const newMeta = result.metadata || {};
 
+    // Only the item's current, explicitly enabled share works.
+    if (newMeta.shareId !== id || !(newMeta.expiresSec >= 1)) {
+        return jsonError("Share is Disabled", 404);
+    }
+    if (!timingSafeEqual(shareCode, newMeta.code)) {
+        recordAuthResult(request, false, securityOptions);
+        return jsonError("shareCode is Wrong", 404);
+    }
 
-    const link = decodeURIComponent(path_list[1]);
+    const shared_ok = newMeta.expiresSec == 1 ||
+        (Date.now() - newMeta.shareActivateStamp) / 1000 <= newMeta.expiresSec;
 
-    const shareLink = decodeURIComponent(await decryptData(link, shareCode));
-
-    const path = shareLink.slice(3);
-
-    if (shareLink.startsWith("/_s/")) {
-
-        const result = await env.JSONBIN.getWithMetadata(path, "arrayBuffer");
-        if (!result || !result.value) return jsonError("Source item not found", 404);
-        const newMeta = result.metadata || {};
-
-
-        if (newMeta.expiresSec == 0) {
-            return jsonError("Share is Disabled", 404);
-        }
-
-        let shared_ok = false;
-        if (timingSafeEqual(shareCode, newMeta.code)) {
-            if (newMeta.expiresSec == 1) {
-                shared_ok = true;
-            } else {
-                const now = Date.now();
-                const dt = now - newMeta.shareActivateStamp;
-                const sec = dt / 1000;
-                if (sec > newMeta.expiresSec) {
-                    shared_ok = false;
-                } else {
-                    shared_ok = true;
-                }
-            }
-        } else {
-            return jsonError(`shareCode ${shareCode} is Wrong`, 404);
-        }
-
-
-        if (shared_ok) {
+    if (shared_ok) {
 
             const filename = sanitizeFilename(newMeta.filename || path.split("/").pop() || "data");
 
-            // check valid url
-            let slice_index = 2 + path_list[0].length + path_list[1].length;
-            if (shareCode) {
-                slice_index += 1 + path_list[2].length
-            }
-
-            let forwardPathname = pathname.slice(slice_index);
-            console.log("handleTokenDownload: ",request.method)
-
-            if (request.method === "POST" || request.method === "PATCH") {
-                console.log("handleTokenDownload process post")
-
-                console.log("handleTokenDownload: pathname",pathname)
-                console.log("handleTokenDownload: path",path)
-
-                return path;
-            }
+            let forwardPathname = pathname.slice("/_s/".length + segment.length);
+            const forward = forwardPathname !== "";
 
 
             if (!forward) {
@@ -267,6 +256,11 @@ async function handleTokenDownload(request, env) {
 
                 if (!config_url) {
 
+                    // Share links are read-only.
+                    if (request.method !== "GET" && request.method !== "HEAD") {
+                        return jsonError("Method Not Allowed", 405);
+                    }
+
                     return new Response(result.value, {
                         headers: {
                             "Content-Type": newMeta.filetype,
@@ -279,8 +273,7 @@ async function handleTokenDownload(request, env) {
 
             }
 
-            return handleForwardRequest(request, result, forwardPathname);
-        }
+            return handleForwardRequest(request, env, result, forwardPathname);
     }
 
     return jsonError("shareCode Expires", 404);
@@ -289,21 +282,29 @@ async function handleTokenDownload(request, env) {
 async function handleForward(pathname, forwardPathname, request, env, { crypt, q }) {
     const result = await env.JSONBIN.getWithMetadata(pathname, "arrayBuffer");
     if (!result?.value) return jsonError(`Forward config not found`, 404);
-    return handleForwardRequest(request, result, forwardPathname);
+    return handleForwardRequest(request, env, result, forwardPathname);
 
 }
 
 async function handleList(searchParams, env) {
-    const list = await env.JSONBIN.list();
+    const keys = [];
+    let cursor;
+    do {
+        const page = await env.JSONBIN.list({ cursor });
+        keys.push(...page.keys);
+        cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+
     const items = [];
-    for (const key of list.keys) {
+    for (const key of keys) {
+        if (key.name.startsWith(SHARE_RECORD)) continue;
         const meta = key.metadata || {};
         items.push({
             name: key.name,
             size: meta.size || "?",
             filetype: meta.filetype || "json/raw",
             filename: meta.filename || "-",
-            shareLink: meta.shareLink || "",
+            shareLink: meta.shareId ? meta.shareLink : "",
             code: meta.code || "",
             expiresSec: meta.expiresSec ?? "",
             shareActivateStamp: meta.shareActivateStamp || "",
@@ -326,6 +327,10 @@ async function handleGet(pathname, env, { sParam, q, crypt, encbase64, redirect,
     if (q || isJson || redirect) storeHint = "json";
     const isRaw = storeHint === "raw";
     const wantDownload = searchParams.has("download") || searchParams.has("dl");
+    // A share is created only when share settings are given; a plain
+    // download returns the file and leaves any existing share untouched.
+    const wantShare = wantDownload &&
+        ["expires", "code", "json_response"].some((p) => searchParams.has(p));
 
     if (!isRaw) {
         const result = await env.JSONBIN.getWithMetadata(pathname, "arrayBuffer");
@@ -337,16 +342,27 @@ async function handleGet(pathname, env, { sParam, q, crypt, encbase64, redirect,
         try {
             if (meta.crypt) {
                 if (!crypt) return jsonError(`${pathname} is encrypted`, 403);
-                text = await decryptAndDecode(text, crypt);
+                text = bufferToText(await decryptStored(result.value, crypt));
             }
         } catch (error) {
             return jsonError(`Decryption failed`, 401);
         }
 
-        const json = JSON.parse(text);
+        let json;
+        try { json = JSON.parse(text); } catch (e) { return jsonError(`${pathname} is not valid JSON`, 400); }
 
-        if (wantDownload) {
+        if (wantShare) {
             return createDownloadToken(pathname, "application/json", searchParams, env, crypt);
+        }
+        if (wantDownload) {
+            const name = searchParams.get("filename") || meta.filename || pathname.split("/").pop() || "file";
+            return new Response(text, {
+                headers: {
+                    "Content-Type": "application/json",
+                    "Content-Disposition": `attachment; filename="file"; filename*=UTF-8''${encodeURIComponent(name)}`,
+                    "Cache-Control": "no-store"
+                }
+            });
         }
 
         if (redirect) {
@@ -375,15 +391,13 @@ async function handleGet(pathname, env, { sParam, q, crypt, encbase64, redirect,
     try {
         if (meta.crypt) {
             if (!crypt) return jsonError(`${pathname} is encrypted`, 403);
-            const ciphertext = new TextDecoder().decode(value);
-            const decryptedBase64 = await decryptData(ciphertext, crypt);
-            value = base64ToUint8Array(decryptedBase64).buffer;
+            value = await decryptStored(value, crypt);
         }
     } catch (error) {
         return jsonError(`Decryption failed`, 401);
     }
 
-    if (wantDownload) {
+    if (wantShare) {
         return createDownloadToken(pathname, filetype, searchParams, env, crypt, filename);
     }
 
@@ -407,7 +421,7 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
     if (searchParams.has("rename_to")) {
         const newPath = searchParams.get("rename_to").trim();
 
-        if (!newPath || !newPath.startsWith("/")) {
+        if (!newPath || !newPath.startsWith("/") || newPath.startsWith("//")) {
             return jsonError("New path must start with /", 400);
         }
         if (newPath === pathname) {
@@ -423,7 +437,13 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
         if (!result || !result.value) return jsonError("Source item not found", 404);
 
         let newMeta = result.metadata || {};
-        newMeta.filename = filename;
+        await dropShare(env, newMeta);
+        if (destExists) {
+            const target = await env.JSONBIN.getWithMetadata(newPath, "arrayBuffer");
+            await dropShare(env, target.metadata);
+        }
+        newMeta.shareId = null;
+        newMeta.filename = searchParams.get("filename")?.trim() || newMeta.filename || filename;
         newMeta.code = null;
         newMeta.shareLink = null;
         newMeta.shareActivateStamp = null;
@@ -469,6 +489,7 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
 
         const meta = result.metadata || {};
         meta.note = body;
+        if (metadataTooLarge(meta)) return jsonError("Note is too long", 413);
 
         await env.JSONBIN.put(pathname, result.value, { metadata: meta });
         return jsonOK({ ok: true, message: "Metadata updated" });
@@ -480,24 +501,36 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
         storetype = (q || isJson || contentType.includes("json")) ? "json" : "raw";
     }
 
+    // Reject on the declared size, before the body is read into memory.
+    let limit = MAX_VALUE_BYTES;
+    if (crypt) limit = storetype === "json" ? MAX_ENCRYPTED_JSON_BYTES : MAX_ENCRYPTED_FILE_BYTES;
+    // Optional lower cap for encrypted uploads, to stay within the CPU limit.
+    if (crypt && Number(env.MAX_ENCRYPTED_BYTES) > 0) {
+        limit = Math.min(limit, Number(env.MAX_ENCRYPTED_BYTES));
+    }
+    if (Number(request.headers.get("content-length")) > limit) return tooLarge(limit);
+
     if (storetype === "json") {
         let existing = {};
         let existing_meta = {};
 
-        const result = await env.JSONBIN.getWithMetadata(pathname);
+        const result = await env.JSONBIN.getWithMetadata(pathname, "arrayBuffer");
 
-        if (result?.value) {
+        // A field update (?q=) merges into the stored object, so refuse it
+        // unless that object can be read. A full replace needs no old value.
+        if (q && result?.value) {
             const meta = result.metadata || {};
-            let val = result.value;
-            if (meta.crypt && crypt) {
-                try { val = await decryptData(val, crypt); } catch (e) { }
+            let val = bufferToText(result.value);
+            if (meta.crypt) {
+                if (!crypt) return jsonError(`${pathname} is encrypted`, 403);
+                try { val = bufferToText(await decryptStored(result.value, crypt)); } catch (e) { return jsonError("Decryption failed", 401); }
             }
-            try {
-                existing = JSON.parse(val);
-                existing_meta = meta;
-
-            } catch (e) { }
+            try { existing = JSON.parse(val); } catch (e) { existing = null; }
+            if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+                return jsonError("Stored value is not a JSON object", 400);
+            }
         }
+        existing_meta = result?.metadata || {};
 
         let bodyText = await request.text();
         if (encbase64) bodyText = utf8ToBase64(bodyText);
@@ -510,6 +543,8 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
         let dataToStore = JSON.stringify(existing);
         let metaToStore = existing_meta;
 
+        // A field update can grow the object past the size of the request.
+        if (new TextEncoder().encode(dataToStore).length > limit) return tooLarge(limit);
         if (crypt) dataToStore = await encryptData(dataToStore, crypt);
         metaToStore.crypt = !!crypt;
         metaToStore.filename = filename;
@@ -534,12 +569,11 @@ async function handleStore(pathname, request, env, { sParam, q, crypt, encbase64
 
 
         const buffer = await request.arrayBuffer();
+        // Content-Length can be absent, so check the real size too.
+        if (buffer.byteLength > limit) return tooLarge(limit);
         let toStore = buffer;
 
-        if (crypt) {
-            const encrypted = await encryptBinary(buffer, crypt);
-            toStore = new TextEncoder().encode(encrypted).buffer;
-        }
+        if (crypt) toStore = await encryptBytes(buffer, crypt);
         let metaToStore = existing_meta;
         metaToStore.filename = filename;
         metaToStore.filetype = contentType || "application/octet-stream";
@@ -570,19 +604,25 @@ async function createDownloadToken(pathname, filetype, searchParams, env, crypt,
     if (!result || !result.value) return jsonError("Source item not found", 404);
     const newMeta = result.metadata || {};
 
-    const link = `/_s${encodeURIComponent(pathname)}`;
-    var shareLink = `/_download/${encodeURIComponent(await encryptData(link, code))}`;
-    if (code) {
-        shareLink += `/share=${code}`;
-    }
+    const oldShare = { shareId: newMeta.shareId };
+    const shareId = newShareId();
+    let shareLink = `/_s/${shareId}`;
+    if (code) shareLink += `.${encodeURIComponent(code)}`;
 
+    newMeta.shareId = shareId;
     newMeta.code = code;
     newMeta.shareActivateStamp = Date.now();
     newMeta.expiresSec = expiresSec;
     newMeta.shareLink = shareLink;
+    if (metadataTooLarge(newMeta)) {
+        return jsonError("No room for share data: shorten the note or filename", 413);
+    }
 
-
+    // KV removes timed records by itself; its minimum lifetime is 60 seconds.
+    const ttl = expiresSec > 1 ? { expirationTtl: Math.max(expiresSec, 60) } : undefined;
+    await env.JSONBIN.put(SHARE_RECORD + shareId, pathname, ttl);
     await env.JSONBIN.put(pathname, result.value, { metadata: newMeta });
+    await dropShare(env, oldShare);
 
     if (searchParams.has("json_response")) {
         return jsonOK({
@@ -594,7 +634,7 @@ async function createDownloadToken(pathname, filetype, searchParams, env, crypt,
     return new Response(null, {
         status: 302,
         headers: {
-            Location: `/${shareLink}`,
+            Location: shareLink,
             "Cache-Control": "no-store"
         }
     });

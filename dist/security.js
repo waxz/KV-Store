@@ -2,6 +2,10 @@
 const bans = new Map();       
 const rates = new Map();      
 const authFails = new Map();  
+let ratesMinute = 0;
+
+// Failures older than this no longer count towards a ban.
+const FAIL_WINDOW = 15 * 60000;
 
 // Default configuration fallback values
 const DEFAULT_CONFIG = {
@@ -31,11 +35,14 @@ export function checkRateAndBan(request, customConfig = {}) {
     bans.delete(ip); // Ban expired, clear it
   }
 
-  // Check & Update Rate Limit
-  let rateData = rates.get(ip) || { count: 0, windowMinute: currentMinute };
-  if (rateData.windowMinute !== currentMinute) {
-    rateData = { count: 0, windowMinute: currentMinute };
+  // Drop counters from earlier minutes so the map cannot grow without bound.
+  if (ratesMinute !== currentMinute) {
+    rates.clear();
+    ratesMinute = currentMinute;
   }
+
+  // Check & Update Rate Limit
+  const rateData = rates.get(ip) || { count: 0 };
   
   if (rateData.count >= config.rateLimit) {
     return new Response("Too Many Requests.", { status: 429 });
@@ -65,7 +72,11 @@ export function recordAuthResult(request, isSuccess, customConfig = {}) {
   }
 
   // Failure: Track and evaluate thresholds
-  let failData = authFails.get(ip) || { count: 0 };
+  const now = Date.now();
+  let failData = authFails.get(ip);
+  if (!failData || now - failData.since > FAIL_WINDOW) {
+    failData = { count: 0, since: now };
+  }
   failData.count++;
   
   if (failData.count >= config.maxAuthFails) {

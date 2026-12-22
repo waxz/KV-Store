@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚀</text></svg>">
     <title>JSONBIN Admin Panel</title>
-    <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js" integrity="sha384-/TQbtLCAerC3jgaim+N78RZSDYV7ryeoBCVqTuzRrFec2akfBkHS7ACQ3PQhvMVi" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.2/dist/purify.min.js" integrity="sha384-Zde7GXYEqivtf6MDEdlJYlSvFw8HvMuFNe97MxA/ZaALvsMNSB/+vUheqcIZyTlL" crossorigin="anonymous"></script>
     <script type="text/javascript" src="static/qrcode.js"></script>
     <script>
         function generateQRCode(containerId, text, width = 150, height = 150) {
@@ -50,14 +50,15 @@
             --gray-500: #6b7280;
             --gray-600: #4b5563;
             --gray-700: #374151;
+            --bg: #f4f5f7;
         }
         * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
         html { -webkit-text-size-adjust: 100%; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: var(--bg-gradient);
+            background: var(--bg);
             min-height: 100vh;
-            padding: 20px;
+            padding: 16px 20px;
             color: #333;
         }
         .container { max-width: 1400px; margin: 0 auto; }
@@ -83,50 +84,52 @@
 
         .panel {
             background: white;
+            border: 1px solid var(--gray-200);
             border-radius: 12px;
-            padding: 24px;
-            margin-bottom: 20px;
-            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            padding: 16px;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.05);
         }
         .header {
-            margin-bottom: 20px;
-            color: white;
-            text-shadow: 0 2px 4px rgba(0,0,0,0.2);
+            margin-bottom: 14px;
+            color: #111827;
             display: flex;
             justify-content: space-between;
             align-items: center;
         }
-        .header h1 { font-size: 1.5rem; }
+        .header h1 { font-size: 1.25rem; }
         .auth-section { max-width: 400px; margin: 40px auto; text-align: center; }
 
         .content-grid {
             display: grid;
-            grid-template-columns: 380px 1fr;
-            gap: 20px;
-            height: calc(100vh - 180px);
+            grid-template-columns: 340px minmax(0, 1fr);
+            gap: 16px;
+            height: calc(100vh - 92px);
+            min-height: 480px;
         }
+        .content-grid > .panel { min-height: 0; }
+        .editor-panel { display: flex; flex-direction: column; overflow: auto; }
+        .btn.back-btn { display: none; align-self: flex-start; margin-bottom: 12px; }
         @media (max-width: 968px) {
-            .content-grid { grid-template-columns: 1fr; height: auto; }
-            .items-list { flex: 0 0 45vh; }
+            /* One pane at a time: the list, or the open item. */
+            .content-grid { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; }
+            .editor-panel { display: none; overflow: visible; min-height: calc(100vh - 92px) !important; }
+            .show-editor .editor-panel { display: flex; }
+            .show-editor .list-panel { display: none; }
+            .btn.back-btn { display: inline-flex; }
+            .items-list { flex: none; }
         }
         @media (max-width: 640px) {
             body { padding: 10px; }
-            .panel { padding: 14px; border-radius: 10px; }
-            .header { margin-bottom: 14px; }
-            .header h1 { font-size: 1.15rem; }
-            .content-grid { gap: 12px; }
-            .stats { flex-wrap: wrap; }
-            .stat-card { flex-basis: calc(50% - 5px); }
-            .view-mode-bar, .sort-bar { min-width: 100% !important; }
-            .sort-bar { justify-content: flex-start !important; }
-            .editor-header { flex-direction: column; align-items: stretch; gap: 10px; }
+            .panel { padding: 12px; border-radius: 10px; }
+            .editor-header { flex-direction: column; align-items: stretch; gap: 8px; }
             .editor-header h2 { max-width: 100%; }
             .type-select { width: 100%; }
             .modal { padding: 18px; }
             .modal-footer { flex-wrap: wrap; }
             .modal-footer .btn { flex: 1; min-width: 120px; }
-            .btn { padding: 10px 14px; }
+            .btn { padding: 10px 12px; }
             .tab { padding: 10px 14px; flex: 1; text-align: center; }
+            .form-control { font-size: 16px; } /* stops iOS zooming on focus */
         }
 
         .list-panel { display: flex; flex-direction: column; height: 100%; }
@@ -230,7 +233,7 @@
         }
         textarea.form-control {
             font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
-            min-height: 400px;
+            min-height: 240px;
             resize: vertical;
             line-height: 1.5;
         }
@@ -238,7 +241,7 @@
             border: 1px solid var(--gray-200);
             border-radius: 6px;
             padding: 20px;
-            min-height: 400px;
+            min-height: 240px;
             background: #fff;
             overflow-y: auto;
             line-height: 1.6;
@@ -299,9 +302,9 @@
         .sort-btn:hover { background: var(--gray-100); }
         .sort-btn.active { background: var(--primary); color: white; border-color: var(--primary); }
 
-        .comment-panel { background: #fef9e7; border: 1px solid #fde68a; border-radius: 8px; padding: 12px; margin-top: 12px; }
-        .comment-panel h4 { margin: 0 0 8px 0; font-size: 13px; color: #92400e; }
-        .comment-textarea { width: 100%; min-height: 60px; padding: 8px; border: 1px solid #fde68a; border-radius: 4px; font-size: 12px; resize: vertical; }
+        .comment-panel { background: #fef9e7; border: 1px solid #fde68a; border-radius: 8px; padding: 8px 12px; margin-top: 12px; }
+        .comment-panel summary { font-size: 13px; font-weight: 600; color: #92400e; cursor: pointer; padding: 2px 0; }
+        .comment-textarea { width: 100%; min-height: 60px; margin-top: 8px; padding: 8px; border: 1px solid #fde68a; border-radius: 4px; font-size: 13px; resize: vertical; }
         .comment-textarea:focus { outline: none; border-color: var(--primary); }
 
         .view-mode-bar { display: flex; gap: 4px; background: var(--gray-100); border-radius: 6px; padding: 2px; margin-bottom: 10px; }
@@ -323,12 +326,7 @@
         .code-copy-btn:hover { opacity: 1; }
         .code-copy-btn.copied { background: var(--success); color: white; border-color: var(--success); }
 
-        .editor-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-        .editor-actions .btn-success { order: 1; }
-        .editor-actions .btn-outline { order: 2; }
-        .editor-actions .btn-danger { order: 3; margin-left: auto; }
-        .editor-actions .btn-secondary { order: 4; }
-        .view-toggle { display: flex; gap: 2px; background: var(--gray-100); border-radius: 6px; padding: 2px; order: 5; }
+        .view-toggle { display: flex; gap: 2px; background: var(--gray-100); border-radius: 6px; padding: 2px; }
         .view-toggle .btn { padding: 6px 12px; font-size: 12px; border: none; background: transparent; }
         .view-toggle .btn.active { background: white; box-shadow: 0 1px 2px rgba(0,0,0,0.1); }
         .view-toggle .btn:not(.active) { color: var(--gray-600); }
@@ -434,22 +432,22 @@
         .btn-primary:hover:not(:disabled) { background: var(--primary-dark); }
         .btn-success { background: var(--success); color: white; }
         .btn-success:hover:not(:disabled) { background: #059669; }
-        .btn-danger { background: var(--danger); color: white; }
-        .btn-danger:hover:not(:disabled) { background: #dc2626; }
-        .btn-secondary { background: var(--gray-500); color: white; }
-        .btn-secondary:hover:not(:disabled) { background: var(--gray-600); }
+        .btn-danger { background: white; border: 1px solid #fecaca; color: #b91c1c; }
+        .btn-danger:hover:not(:disabled) { background: #fee2e2; }
+        .btn-secondary { background: white; border: 1px solid var(--gray-200); color: var(--gray-700); }
+        .btn-secondary:hover:not(:disabled) { background: var(--gray-100); }
         .btn-outline { background: white; border: 1px solid var(--gray-200); color: var(--gray-700); }
         .btn-outline:hover:not(:disabled) { background: var(--gray-100); }
         .btn-sm { padding: 4px 10px; font-size: 12px; }
 
         .editor-actions {
-            margin-top: 20px;
             display: flex;
-            gap: 10px;
-            border-top: 1px solid #eee;
-            padding-top: 20px;
+            gap: 8px;
             flex-wrap: wrap;
+            align-items: center;
+            margin-bottom: 12px;
         }
+        .editor-actions .btn-danger { margin-left: auto; }
 
         .tabs { display: flex; gap: 2px; margin-bottom: -1px; }
         .tab {
@@ -471,16 +469,19 @@
             font-weight: 600;
         }
 
-        .stats { display: flex; gap: 10px; margin-bottom: 10px; }
-        .stat-card {
-            background: #f8f9fa;
-            padding: 12px;
-            border-radius: 8px;
-            flex: 1;
-            text-align: center;
+        .stats { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 10px; font-size: 12px; color: var(--gray-600); }
+        .stats b { color: #111827; }
+
+        #alertArea {
+            position: fixed;
+            left: 50%;
+            bottom: 20px;
+            transform: translateX(-50%);
+            width: min(460px, calc(100vw - 24px));
+            z-index: 1100;
+            pointer-events: none;
         }
-        .stat-val { font-size: 1.25rem; font-weight: bold; color: var(--primary); }
-        .stat-lbl { font-size: 0.7rem; color: var(--gray-600); text-transform: uppercase; letter-spacing: 0.5px; }
+        #alertArea .alert { margin: 0; box-shadow: 0 6px 20px rgba(0,0,0,0.15); }
 
         .modal-overlay {
             position: fixed;
@@ -574,26 +575,14 @@
             <div class="content-grid">
                 <div class="panel list-panel">
                     <div class="stats">
-                        <div class="stat-card">
-                            <div class="stat-val" id="stTotal">0</div>
-                            <div class="stat-lbl">Items</div>
-                        </div>
-                        <div class="stat-card">
-                            <div class="stat-val" id="stJson">0</div>
-                            <div class="stat-lbl">JSON</div>
-                        </div>
-                        <div class="stat-card">
-                            <div class="stat-val" id="stEnc">0</div>
-                            <div class="stat-lbl">Locked</div>
-                        </div>
-                        <div class="stat-card">
-                            <div class="stat-val" id="stShared">0</div>
-                            <div class="stat-lbl">Shared</div>
-                        </div>
+                        <span><b id="stTotal">0</b> items</span>
+                        <span><b id="stJson">0</b> JSON</span>
+                        <span><b id="stEnc">0</b> locked</span>
+                        <span><b id="stShared">0</b> shared</span>
                     </div>
                     <div style="display:flex; gap:8px; margin-bottom:10px">
-                        <button class="btn btn-primary" style="flex:1" onclick="app.newItem()" data-tooltip="Create new item">+ New</button>
-                        <button class="btn btn-secondary" style="flex:1" onclick="app.loadItems()" data-tooltip="Refresh list">↻ Refresh</button>
+                        <button class="btn btn-primary" style="flex:1" onclick="app.newItem()">+ New item</button>
+                        <button class="btn btn-secondary" onclick="app.loadItems()" title="Refresh list" aria-label="Refresh list">↻</button>
                     </div>
                     <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap: wrap;">
                         <div class="view-mode-bar" style="flex:1; min-width: 120px;">
@@ -611,7 +600,8 @@
                     <div id="itemsList" class="items-list"></div>
                 </div>
 
-                <div class="panel" style="display: flex; flex-direction: column;">
+                <div class="panel editor-panel">
+                    <button class="btn btn-sm btn-outline back-btn" onclick="app.showPane('list')">← All items</button>
                     <div id="editorHeader" class="editor-header hidden">
                         <h2 id="editorTitle" title="">Select Item</h2>
                         <select id="typeSelector" class="type-select" onchange="app.changeType(this.value)">
@@ -632,19 +622,20 @@
                         </select>
                     </div>
                     <div id="shareInfoBar"></div>
-                    <div id="alertArea"></div>
-                    <div id="commentPanel"></div>
                     <div id="editorContainer" style="flex: 1; display: flex; flex-direction: column;">
                         <div class="empty-state">
                             <div class="empty-state-icon">📄</div>
                             <p>Select an item to view or edit</p>
-                            <p style="margin-top: 10px; font-size: 0.8rem;">or click <strong>+ New</strong> to create one</p>
+                            <p style="margin-top: 10px; font-size: 0.8rem;">or click <strong>+ New item</strong> to create one</p>
                         </div>
                     </div>
+                    <div id="commentPanel"></div>
                 </div>
             </div>
         </div>
     </div>
+
+    <div id="alertArea" role="status" aria-live="polite"></div>
 
     <!-- Share Modal -->
     <div id="shareModal" class="hidden modal-overlay" onclick="app.closeModalOnBackdrop(event)">
@@ -719,9 +710,14 @@
         const utils = {
             escapeHtml(str) {
                 if (!str) return '';
-                const div = document.createElement('div');
-                div.textContent = str;
-                return div.innerHTML;
+                // Quotes too: the result is also used inside HTML attributes.
+                return String(str).replace(/[&<>"']/g, (c) =>
+                    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            },
+
+            // For a value placed inside a quoted JS string in an inline handler.
+            encodeArg(str) {
+                return encodeURIComponent(str).replace(/'/g, '%27');
             },
 
             // Markdown can contain raw HTML/script; marked doesn't sanitize
@@ -836,6 +832,24 @@
                 return this.comments[name] || '';
             },
 
+            // On narrow screens only one of the two panes is visible.
+            showPane(pane) {
+                document.getElementById('mainContent').classList.toggle('show-editor', pane === 'editor');
+                window.scrollTo(0, 0);
+            },
+
+            hasUnsavedChanges() {
+                return ['editContent', 'newJsonContent', 'newContent', 'newMdContent', 'commentTextarea']
+                    .some((id) => {
+                        const el = document.getElementById(id);
+                        return el && el.value !== el.defaultValue;
+                    });
+            },
+
+            confirmDiscard() {
+                return !this.hasUnsavedChanges() || confirm('Discard unsaved changes?');
+            },
+
             // ================== AUTH ==================
             login() {
                 const key = document.getElementById('apiKeyInput').value.trim();
@@ -856,6 +870,12 @@
             },
 
             logout() {
+                if (!this.confirmDiscard()) return;
+                document.getElementById('commentPanel').innerHTML = '';
+                document.getElementById('editorContainer').innerHTML = '';
+                document.getElementById('editorHeader').classList.add('hidden');
+                document.getElementById('shareInfoBar').innerHTML = '';
+                this.showPane('list');
                 this.key = '';
                 this.items = [];
                 this.current = null;
@@ -990,7 +1010,7 @@
                         const expiryLabel = utils.formatExpiry(item.expiresSec, item.shareActivateStamp);
                         shareRow = `
                             <div class="item-share-row">
-                                <span class="share-link-text" title="${utils.escapeHtml(fullShareUrl)}" onclick="event.stopPropagation(); app.copyText('${utils.escapeHtml(fullShareUrl)}')">
+                                <span class="share-link-text" title="${utils.escapeHtml(fullShareUrl)}" data-url="${utils.escapeHtml(fullShareUrl)}" onclick="event.stopPropagation(); app.copyText(this.dataset.url)">
                                     🔗 ${utils.escapeHtml(fullShareUrl.length > 40 ? fullShareUrl.slice(0, 37) + '...' : fullShareUrl)}
                                 </span>
                                 ${hasCode ? '<span class="share-code-text" title="Share code">🔑 ' + utils.escapeHtml(item.code) + '</span>' : ''}
@@ -1005,15 +1025,15 @@
                             <div class="item-header">
                                 <span class="item-name ${isStarred ? 'starred' : ''}" title="${escapedName}">${isStarred ? '★ ' : ''}${escapedName}</span>
                                 <span style="display: flex; gap: 4px; align-items: center;">
-                                    <span class="star-btn ${isStarred ? 'starred' : ''}" onclick="event.stopPropagation(); app.toggleStarEncoded('${encodeURIComponent(item.name)}')">${isStarred ? '★' : '☆'}</span>
+                                    <span class="star-btn ${isStarred ? 'starred' : ''}" onclick="event.stopPropagation(); app.toggleStarEncoded('${utils.encodeArg(item.name)}')">${isStarred ? '★' : '☆'}</span>
                                     ${hasShare ? '<span class="badge badge-shared">🔗</span>' : ''}
                                     ${item.enc ? '<span class="badge badge-lock">🔒</span>' : ''}
                                 </span>
                             </div>
                             <div class="item-meta">
                                 <span class="badge badge-${badgeType}">${badgeType.toUpperCase()}</span>
-                                <span title="${escapedFilename}">${escapedFilename.length > 15 ? escapedFilename.slice(0,12) + '...' : escapedFilename}</span>
-                                <span>${utils.formatSize(item.size)}</span>
+                                ${item.filename !== '-' && item.filename !== item.name.split('/').pop() ? `<span title="${escapedFilename}">${item.filename.length > 24 ? utils.escapeHtml(item.filename.slice(0, 21)) + '...' : escapedFilename}</span>` : ''}
+                                ${item.size && item.size !== '?' ? `<span>${utils.formatSize(item.size)}</span>` : ''}
                             </div>
                             ${shareRow}
                         </div>`;
@@ -1053,7 +1073,7 @@
                     const isStarred = child.item && this.isStarred(fullPath);
                     const badgeType = child.item ? this.getBadgeType(child.item.type) : 'raw';
 
-                    const encodedPath = encodeURIComponent(fullPath);
+                    const encodedPath = utils.encodeArg(fullPath);
 
                     // Every node (including top-level entries) renders its own
                     // row - only the synthetic tree root itself has no row.
@@ -1069,7 +1089,7 @@
                         </div>`;
 
                     if (hasChildren) {
-                        html += `<div class="tree-children ${isExpanded ? '' : 'collapsed'}" id="tree-${fullPath.replace(/\//g, '_')}">`;
+                        html += `<div class="tree-children ${isExpanded ? '' : 'collapsed'}" id="tree-${utils.escapeHtml(fullPath.replace(/\//g, '_'))}">`;
                         html += this.renderTreeNode(child, fullPath);
                         html += '</div>';
                     }
@@ -1139,6 +1159,8 @@
                 const name = decodeURIComponent(encodedName);
                 const item = this.items.find(i => i.name === name);
                 if (item) {
+                    if (!this.confirmDiscard()) return;
+                    this.showPane('editor');
                     this.open(item);
                 } else {
                     this.showAlert('Item not found: ' + name, 'error');
@@ -1154,7 +1176,7 @@
                 this.revokeObjectUrl();
 
                 document.getElementById('editorHeader').classList.remove('hidden');
-                document.getElementById('typeSelector').parentElement.classList.remove('hidden');
+                document.getElementById('typeSelector').classList.remove('hidden');
 
                 const titleEl = document.getElementById('editorTitle');
                 titleEl.innerText = item.name;
@@ -1239,7 +1261,7 @@
                         <span class="share-url" title="${url}">${utils.escapeHtml(shareUrl)}</span>
                         ${hasCode ? '<span class="share-code-display">🔑 ' + utils.escapeHtml(item.code) + '</span>' : ''}
                         <span style="font-size: 12px; color: var(--gray-500);">⏱ ${expiryLabel}</span>
-                        <button class="btn btn-sm btn-outline" onclick="generateQRCode('qrcode', '${fullShareUrl}');const overlay = document.getElementById('imageOverlay'); if(overlay){ overlay.style.display = 'flex'; }; app.copyText('${url}');" data-tooltip="Copy link">📋</button>
+                        <button class="btn btn-sm btn-outline" data-url="${url}" onclick="generateQRCode('qrcode', this.dataset.url);const overlay = document.getElementById('imageOverlay'); if(overlay){ overlay.style.display = 'flex'; }; app.copyText(this.dataset.url);" data-tooltip="Copy link">📋</button>
                         <div id="imageOverlay" onclick="this.style.display='none'"  style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); justify-content: center; align-items: center; z-index: 1000;">
                             <div id="qrcode"></div>
                         </div>
@@ -1292,11 +1314,11 @@
                     comment = this.getComment(itemName) || '';
                 }
                 document.getElementById('commentPanel').innerHTML = `
-                    <div class="comment-panel">
-                        <h4>📝 Notes</h4>
+                    <details class="comment-panel" ${comment ? 'open' : ''}>
+                        <summary>📝 Notes</summary>
                         <textarea id="commentTextarea" class="comment-textarea" placeholder="Add notes about this item...">${utils.escapeHtml(comment)}</textarea>
-                        <button class="btn btn-primary btn-sm" style="margin-top: 8px;" onclick="app.saveCommentToKV('${encodeURIComponent(itemName)}')">💾 Save</button>
-                    </div>`;
+                        <button class="btn btn-primary btn-sm" style="margin-top: 8px;" onclick="app.saveCommentToKV('${utils.encodeArg(itemName)}')">💾 Save note</button>
+                    </details>`;
             },
 
             async saveCommentToKV(encodedName) {
@@ -1315,6 +1337,11 @@
                     if (!res.ok) throw new Error(await res.text());
                     
                     this.saveComment(name, comment);
+                    const note = document.getElementById('commentTextarea');
+                    if (note) note.defaultValue = comment;
+                    // Keep the list in step so reopening shows the saved note.
+                    const item = this.items.find(i => i.name === name);
+                    if (item) item.note = compressed;
                     this.showAlert('Notes saved!', 'success');
                 } catch (e) {
                     this.showAlert('Failed to save notes: ' + e.message, 'error');
@@ -1352,20 +1379,20 @@
 
                 return `
                     <div class="editor-actions">
-                        <button class="btn btn-success" onclick="app.save()" ${viewMode === 'view' ? 'disabled' : ''}>💾 Save</button>
+                        <div class="view-toggle">
+                            <button class="btn ${viewMode === 'view' ? 'active' : ''}" onclick="app.setViewMode('view')">View</button>
+                            <button class="btn ${viewMode === 'edit' ? 'active' : ''}" onclick="app.setViewMode('edit')">Edit</button>
+                        </div>
+                        ${viewMode === 'edit' ? '<button class="btn btn-success" onclick="app.save()">💾 Save</button>' : ''}
                         <button class="btn btn-outline" onclick="app.showRenameModal()">✏️ Rename</button>
                         <button class="btn btn-outline" onclick="app.showShareModal()">🔗 Share</button>
-                        <div class="view-toggle">
-                            <button class="btn ${viewMode === 'edit' ? 'active' : ''}" onclick="app.setViewMode('edit')">Edit</button>
-                            <button class="btn ${viewMode === 'view' ? 'active' : ''}" onclick="app.setViewMode('view')">View</button>
-                        </div>
-                        <button class="btn btn-danger" onclick="app.del()">🗑️ Delete</button>
                         <a href="${utils.escapeHtml(downloadUrl)}" target="_blank" class="btn btn-secondary">⬇️ Download</a>
+                        <button class="btn btn-danger" onclick="app.del()">🗑️ Delete</button>
                     </div>`;
             },
 
             setViewMode(mode) {
-                if (this.viewMode === mode) return;
+                if (this.viewMode === mode || !this.confirmDiscard()) return;
                 this.viewMode = mode;
                 if (this.current) {
                     this.open(this.current, this.current.decryptKey);
@@ -1491,7 +1518,7 @@
                         <h3 style="margin-bottom: 10px;">${utils.escapeHtml(filename)}</h3>
                         <div class="audio-player">
                             <audio id="audioElement" controls preload="metadata">
-                                <source src="${url}" type="${type}">
+                                <source src="${url}" type="${utils.escapeHtml(type)}">
                                 Your browser does not support the audio element.
                             </audio>
                         </div>
@@ -1524,7 +1551,7 @@
                     ${this.getActions()}
                     <div style="text-align: center; background: #1a1a2e; padding: 20px; border-radius: 8px; flex: 1; display: flex; flex-direction: column; justify-content: center;">
                         <video id="videoElement" controls preload="metadata" style="max-width: 100%; max-height: 60vh; border-radius: 8px; margin: 0 auto;">
-                            <source src="${url}" type="${type}">
+                            <source src="${url}" type="${utils.escapeHtml(type)}">
                             Your browser does not support the video element.
                         </video>
                         <div style="margin-top: 15px; color: #aaa;">
@@ -1564,13 +1591,13 @@
                         <div class="audio-container" style="flex: 1; display: flex; flex-direction: column; justify-content: center;">
                             <div class="audio-icon">${icon}</div>
                             <audio id="audioElement" controls preload="metadata" style="max-width: 500px; margin: 20px auto;">
-                                <source src="${url}" type="${contentType}">
+                                <source src="${url}" type="${utils.escapeHtml(contentType)}">
                             </audio>
                         </div>`;
                 } else if (isVideo) {
                     viewerHtml = `
                         <video id="videoElement" controls preload="metadata" style="max-width: 100%; max-height: 60vh; border-radius: 8px;">
-                            <source src="${url}" type="${contentType}">
+                            <source src="${url}" type="${utils.escapeHtml(contentType)}">
                         </video>`;
                 } else if (isPdf) {
                     viewerHtml = `<iframe src="${url}" style="flex: 1; border: none; width: 100%; height: 100%; min-height: 60vh; background: #525659; border-radius: 8px;"></iframe>`;
@@ -1600,6 +1627,7 @@
                         ${viewerHtml}
                     </div>
                     ${uploadHtml}`;
+                document.querySelector('.editor-actions .btn-success')?.remove();
             },
 
             renderPdfViewer(url, type) {
@@ -1650,7 +1678,6 @@
                     try {
                         let json = JSON.parse(content);
                         content = JSON.stringify(json, null);
-                        document.getElementById('editContent').value = content;
                     } catch (e) {
                         this.showAlert('Invalid JSON: ' + e.message, 'error');
                         return;
@@ -1668,6 +1695,8 @@
 
                     if (!res.ok) throw new Error(await res.text());
 
+                    const editor = document.getElementById('editContent');
+                    if (editor) editor.defaultValue = editor.value;
                     this.showAlert('Saved successfully!', 'success');
                     this.loadItems();
                 } catch (e) {
@@ -1708,6 +1737,10 @@
             // ================== TYPE CHANGE ==================
             async changeType(newType) {
                 if (!this.current) return;
+                if (!this.confirmDiscard()) {
+                    this.setSelectorValue(this._currentContentType);
+                    return;
+                }
 
                 try {
                     const url = `${this.current.name}?key=${encodeURIComponent(this.key)}&set_type=${encodeURIComponent(newType)}`;
@@ -1729,7 +1762,7 @@
 
             // ================== RENAME ==================
             showRenameModal() {
-                if (!this.current) return;
+                if (!this.current || !this.confirmDiscard()) return;
                 document.getElementById('renamePath').value = this.current.name;
                 document.getElementById('renameFilename').value = this.current.filename || '';
                 document.getElementById('renameModal').classList.remove('hidden');
@@ -1759,8 +1792,13 @@
 
                 try {
                     let url = `${this.current.name}?key=${encodeURIComponent(this.key)}`;
-                    if (filenameChanged) url += `&filename=${encodeURIComponent(newFilename)}`;
-                    if (pathChanged) url += `&rename_to=${encodeURIComponent(newPath)}`;
+                    // A filename-only change must use set_name: a bare POST
+                    // would store its empty body over the file.
+                    if (pathChanged) {
+                        url += `&rename_to=${encodeURIComponent(newPath)}&filename=${encodeURIComponent(newFilename)}`;
+                    } else {
+                        url += `&set_name=${encodeURIComponent(newFilename)}`;
+                    }
 
                     let res = await fetch(url, { method: 'POST' });
 
@@ -1814,6 +1852,8 @@
                             <p>Item deleted</p>
                         </div>`;
                     document.getElementById('editorHeader').classList.add('hidden');
+                    document.getElementById('commentPanel').innerHTML = '';
+                    this.showPane('list');
                 } catch (e) {
                     this.showAlert('Delete failed: ' + e.message, 'error');
                 }
@@ -1821,10 +1861,12 @@
 
             // ================== NEW ITEM ==================
             newItem() {
+                if (!this.confirmDiscard()) return;
+                this.showPane('editor');
                 this.current = null;
                 this.revokeObjectUrl();
                 document.getElementById('editorHeader').classList.remove('hidden');
-                document.getElementById('typeSelector').parentElement.classList.add('hidden');
+                document.getElementById('typeSelector').classList.add('hidden');
                 document.getElementById('editorTitle').innerText = 'New Item';
                 document.getElementById('shareInfoBar').innerHTML = '';
                 document.getElementById('commentPanel').innerHTML = '';
@@ -1932,7 +1974,7 @@
                     status.innerHTML = '<span style="color: #22c55e;">✓ Valid JSON</span>';
                     return true;
                 } catch (e) {
-                    status.innerHTML = `<span style="color: #ef4444;">✕ Invalid JSON: ${e.message}</span>`;
+                    status.innerHTML = `<span style="color: #ef4444;">✕ Invalid JSON: ${utils.escapeHtml(e.message)}</span>`;
                     return false;
                 }
             },
@@ -1965,7 +2007,9 @@
             },
 
             syntaxHighlightJson(obj) {
-                const json = JSON.stringify(obj, null, 2);
+                // Escape markup but keep quotes, which the highlighter matches on.
+                const json = JSON.stringify(obj, null, 2)
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
                 return json.replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g, (match) => {
                     let cls = 'number';
                     if (/^"/.test(match)) {
@@ -2158,8 +2202,13 @@
             showAlert(msg, type) {
                 const icons = { success: '✓', error: '✕', warning: '⚠' };
                 const el = document.getElementById('alertArea');
-                el.innerHTML = `<div class="alert alert-${type}">${icons[type] || ''} ${utils.escapeHtml(msg)}</div>`;
-                setTimeout(() => el.innerHTML = '', 4000);
+                // Server errors arrive as JSON; show just the message.
+                const text = String(msg).replace(/\{[\s\S]*\}/, (json) => {
+                    try { return JSON.parse(json).error || json; } catch (e) { return json; }
+                });
+                el.innerHTML = `<div class="alert alert-${type}">${icons[type] || ''} ${utils.escapeHtml(text)}</div>`;
+                clearTimeout(this.alertTimer);
+                this.alertTimer = setTimeout(() => el.innerHTML = '', 4000);
             }
         };
 
@@ -2211,6 +2260,10 @@
                     activateTreeListItem(itemEl);
                 }
             }
+        });
+
+        window.addEventListener('beforeunload', (e) => {
+            if (app.hasUnsavedChanges()) e.preventDefault();
         });
 
         // ================== INIT ==================

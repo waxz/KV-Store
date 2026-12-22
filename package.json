@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "type": "module",
   "main": "_worker.js",
+  "scripts": {
+    "test": "node test/worker.test.mjs"
+  },
   "dependencies": {
     "wrangler": "^4.33.1",
     "hono":"^4.10.3"
