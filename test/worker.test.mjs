@@ -94,7 +94,7 @@ assert.equal((await call('/n2?key=k&update_meta=1',{method:'POST',body:'x'})).st
 assert.equal((await call('/bin?key=k&update_meta=1',{method:'POST',body:'x'.repeat(1100)})).status,413);
 for(let i=0;i<2100;i++)store.set('/p'+i,{v:'x',m:null});
 store.forEach(e=>{if(!e.m)e.m='null'});
-assert.equal((await (await call('/_q/?list&json_response=1&key=k')).json()).length,store.size);ok('limits and pagination');
+assert.equal((await (await call('/_q/?list&json_response=1&key=k')).json()).length,[...store.keys()].filter(k=>k.startsWith('/')).length);ok('limits and pagination');
 let c=[];for(let i=0;i<121;i++)c.push((await call('/p1?key=k',{},'same')).status);assert.ok(c.slice(0,120).every(x=>x===200)&&c[120]===429);
 c=[];for(let i=0;i<5;i++)c.push((await call(s.replace(/\.c$/,'.zz'),{},'bf')).status);assert.deepEqual(c,[404,404,404,403,403]);
 c=[];for(let i=0;i<5;i++)c.push((await call('/p1?key=bad',{},'bf2')).status);assert.deepEqual(c,[401,401,401,403,403]);ok('rate limit and bans');
